@@ -197,5 +197,23 @@ class Switch(unittest.TestCase):
                 self.assertIs(json.load(f)['lot_sales'], True)
 
 
+class ListWords(unittest.TestCase):
+    def test_a_lot_in_words(self):
+        row = {'deal_id': DEAL, 'role': 'buyer', 'deal_status': 'paid_by_transfer', 'source': 'recovered from the deal list',
+               'lot_key': VECTORS['buyer'], 'lot_key_matches_record': True, 'paid_to_address': '3Wexample',
+               'issuer': {'id': 'vp_issuer00000', 'handle': 'issuer-a', 'pubkey': '03' + 'ab' * 32},
+               'paid': {'credit': "b paid d 3000000 nanoERG of issuer-a's note by transfer (transfer applied)", 'lightning': 'd pays b 3100 sat (hold completed)'},
+               'owned_amount': 3_000_000, 'collectable_amount': 0, 'collect_blocked_by': 'current_total_not_committed',
+               'collect_blocked_words': 'this total is not committed on chain yet',
+               'reserve_capacity': {'reserve_collateral': 10, 'issuer_outstanding': 5, 'verified': False, 'why_unverified': 'as reported'}}
+        text = '\n'.join(cli._lot_lines(row, 'nanoERG'))
+        for want in ('you are the buyer', 'recovered from the deal list', 'Issuer who owes this lot key: issuer-a (vp_issuer00000)',
+                     'paid on chain to 3Wexample', 'You own: 3000000 nanoERG', 'You can collect on chain now: 0 nanoERG',
+                     '(this total is not committed on chain yet)', '(NOT verified)', 'd pays b 3100 sat'):
+            self.assertIn(want, text)
+        self.assertNotIn('NOT the key', text)
+        self.assertIn('NOT the key your record names', '\n'.join(cli._lot_lines(dict(row, lot_key_matches_record=False), 'nanoERG')))
+
+
 if __name__ == '__main__':
     unittest.main()
