@@ -42,6 +42,7 @@ from . import agent as va
 from . import audit as vaudit
 from . import basis as vb
 from . import client as vc
+from . import lots as vl
 from . import receipts as vr
 from . import schemas
 from .agent import ValunAgent, error_payload
@@ -2334,6 +2335,12 @@ def cmd_config(args):
             print(f'{key} must be on or off')
             return 1
         changes = {'consent_loop': 'on' if flag else 'off'} if key == 'consent_loop' else {key: flag}
+    elif key == 'lot_sales':
+        flag = _on(val)
+        if flag is None:
+            print('lot_sales must be on or off')
+            return 1
+        changes = {vl.STATE_FLAG: flag}
     elif key == 'consents.max_PC':
         if val.strip().lower() == 'none':
             changes = {key: None}
@@ -2345,7 +2352,7 @@ def cmd_config(args):
             return 1
     else:
         print('keys: approvals, server, check_link_hosts, brief_status, consents.setoff, consents.as_issuer, '
-              'consents.as_new_creditor, consents.max_PC, consent_loop')
+              'consents.as_new_creditor, consents.max_PC, consent_loop, lot_sales')
         return 1
 
     def apply(state):       # on the profile as it is now (another process, such as `valun mcp`, may have changed it)
@@ -2578,6 +2585,110 @@ def _connected(args):
     return store, vc.Client(store, _server(args, store))
 
 
+def _lot_tasks(store, c):
+    """In a profile with lot sales on (fix inbox #217): what this client signed as the issuer of lot sales, one line each.
+    Nothing when they are off, or when the server offers none."""
+    if not vl.enabled(store.state):
+        return []
+    try:
+        done = vl.LotSales(c).tasks()
+    except vc.ValunError as e:
+        return [] if e.code == 'lots_unavailable' else [f'  lots     {e.code}: {e}']
+    return [f"  {'refused' if x.get('refused') else 'signed':8} {x['kind']} of deal {x['deal_id']} as issuer"
+            + (f": {x['refused']}: {x.get('why')}" if x.get('refused') else
+               f", {vc.amount_text(x.get('amount'), c.unit)} (your net change {vc.amount_text(0, c.unit)})") for x in done]
+
+
+def _lot_lines(r, unit):
+    """One lot of `valun lots list`, in words."""
+    if r.get('error'):
+        return [f"Lot {r['deal_id']} (you are the {r['role']}): cannot read it ({r['error']}): {r.get('why')}"]
+    iss, rc = r.get('issuer') or {}, r.get('reserve_capacity') or {}
+    out = [f"Lot {r['deal_id']} (you are the {r['role']}; deal {r.get('deal_status')}; {r.get('source')})",
+           f"  Issuer who owes this lot key: {iss.get('handle')} ({iss.get('id')}), key {str(iss.get('pubkey'))[:16]}...",
+           f"  Owner: you, through your {r['role']} lot key {r['lot_key'][:16]}..."
+           + (f" (paid on chain to {r['paid_to_address']})" if r.get('paid_to_address') else '')
+           + ('' if r.get('lot_key_matches_record') else ' [NOT the key your record names]'),
+           f"  Who paid whom: {r['paid']['credit']}", f"                 {r['paid']['lightning']}",
+           f"  You own: {vc.amount_text(r.get('owned_amount'), unit)}",
+           f"  You can collect on chain now: {vc.amount_text(r.get('collectable_amount'), unit)}"
+           + (f" ({r['collect_blocked_words']})" if r.get('collect_blocked_words') else '')]
+    if rc:
+        cov = rc.get('reserve_collateral')
+        out.append("  Issuer's reserve, as the tracker reports it (NOT verified): "
+                   + (f"{vc.amount_text(cov, unit)} against {vc.amount_text(rc.get('issuer_outstanding'), unit)} it owes in all"
+                      if cov is not None else 'none reported') + f"; {rc.get('why_unverified')}")
+    return out
+
+
+def cmd_lots(args):
+    """valun lots ...: lot sales (fix inbox #217), a preview off by default (`valun config lot_sales on`)."""
+    store, c = _connected(args)
+    if c is None:
+        return 1
+    name = _profile(args)
+    if not vl.enabled(store.state):
+        print(f"Lot sales are a preview, off in profile '{name}': `{_valun()} --profile {name} config lot_sales on` turns them on "
+              '(the Valun server must offer them too).')
+        return 1
+    L, act = vl.LotSales(c), args.action or 'list'
+    try:
+        if act == 'quote':
+            out = L.quote(args.buyer, args.issuer, args.amount, args.price_sat, args.deliver_by_hours, args.offer_ttl_hours)
+        elif act == 'quotes':
+            out = {'quotes': L.quotes()}
+        elif act == 'accept':
+            out = L.accept(args.deal_id)
+        elif act == 'decline':
+            out = L.decline(args.deal_id, args.reason)
+        elif act == 'sell':
+            out = L.sell(args.deal_id, args.deadline_hours)
+        elif act == 'invoice':
+            out = L.invoice(args.deal_id, args.invoice)
+        elif act == 'release':
+            out = L.release(args.deal_id)
+        elif act == 'buy':
+            out = L.buy(args.deal_id)
+        elif act == 'complete':
+            out = L.complete(args.deal_id, args.preimage)
+        elif act == 'tasks':
+            out = {'done': L.tasks()}
+        else:
+            out = L.list()
+    except vc.ValunError as e:
+        print(_json_text(error_payload(e)) if getattr(args, 'json', False) else f'{e.code}: {e}')
+        return 1
+    if getattr(args, 'json', False):
+        print(_json_text(out, indent=1))
+        return 0
+    for line in out.get('say') or []:
+        print(line)
+    for k in ('invoice', 'preimage'):
+        if out.get(k):
+            print(out[k])
+    if act == 'quotes':
+        if not out['quotes']:
+            print('No lot quote waits for your answer.')
+        for q in out['quotes']:
+            print(f"{q['deal_id']}: {vc.amount_text(q['amount'], c.unit)} of {q['issuer']}'s note from {q['seller']} for {q['price_sat']} sat; "
+                  f"the issuer's reserves as reported (not verified): {vc.amount_text(q['issuer_reserves_reported'], c.unit)}. "
+                  f"`{_valun()} lots accept {q['deal_id']}` or `{_valun()} lots decline {q['deal_id']}`.")
+    elif act == 'tasks':
+        lines = [f"{'refused' if x.get('refused') else 'signed'} {x['kind']} of deal {x['deal_id']}" + (f": {x.get('why')}" if x.get('refused') else '')
+                 for x in out['done']]
+        print('\n'.join(lines) if lines else 'Nothing waits for your signature as an issuer of lot sales.')
+    elif act == 'list':
+        if out['recovered']:
+            print(f"Recovered from your Valun deal list (each binding checked against your keys): {', '.join(out['recovered'])}")
+        for x in out['refused']:
+            print(f"Not yours, or not checked: deal {x['deal_id']} ({x['role']}): {x['why']}")
+        if not out['lots']:
+            print('No lots in this profile or its deal list.')
+        for r in out['lots']:
+            print('\n'.join(_lot_lines(r, c.unit)))
+    return 0
+
+
 def _decisions(report, unit=vc.UNIT):
     """process_consents() decisions, one line each, amounts in the network's unit."""
     lines = []
@@ -2639,7 +2750,7 @@ def cmd_clearing(args):
         except vc.ValunError as e:
             print(json.dumps(error_payload(e)))
             return 1
-        lines = _decisions(r, c.unit)
+        lines = _decisions(r, c.unit) + _lot_tasks(store, c)
         print('\n'.join(lines) if lines else 'Nothing waits for your client.')
         return 0
     print(f'Signing what your policy allows every {args.interval} s (Ctrl+C to stop).')
@@ -3828,7 +3939,7 @@ def main(argv=None):
     d.add_argument('--server')
     c = sub.add_parser('config', help='change a setting')
     c.add_argument('key', choices=['approvals', 'server', 'check_link_hosts', 'brief_status']
-                   + [f'consents.{k}' for k in va.CONSENT_POLICY_KEYS] + ['consent_loop'])
+                   + [f'consents.{k}' for k in va.CONSENT_POLICY_KEYS] + ['consent_loop', 'lot_sales'])
     c.add_argument('value')
     c.add_argument('--owner-token-file', help="when switching approvals to or from console: the file holding the owner "
                                               "token of this profile's participant (read once, not stored); without it the "
@@ -3921,6 +4032,45 @@ def main(argv=None):
     ed.add_argument('--broadcast', action='store_true')
     for x in (eg,):
         x.add_argument('--server')
+    lo = sub.add_parser('lots', help='lot sales, a preview off by default (`config lot_sales on`): sell part of a note you hold for a '
+                                     'Lightning payment, or buy one; a stalled sale locks only the part sold')
+    lo.set_defaults(action=None, server=None, json=False)
+    los = lo.add_subparsers(dest='action')
+    lq = los.add_parser('quote', help="offer BUYER --amount (in the network's unit) of --issuer's note for --price-sat sat")
+    lq.add_argument('buyer')
+    lq.add_argument('--issuer', required=True, help='the participant whose note you sell (you hold its note)')
+    lq.add_argument('--amount', type=int, required=True)
+    lq.add_argument('--price-sat', type=int, required=True)
+    lq.add_argument('--deliver-by-hours', type=int, default=48)
+    lq.add_argument('--offer-ttl-hours', type=int, default=24)
+    lots_subs = [lq, los.add_parser('quotes', help='lot quotes waiting for your answer'),
+                 los.add_parser('tasks', help='sign what waits for you as the issuer of lot sales (`clearing run` does too)'),
+                 los.add_parser('list', help='your lots: issuer, owner, who paid whom, amount owned, what you can collect now '
+                                             '(recovered from your deal list when your profile lacks them)')]
+    for nm, hp in (('accept', 'accept a lot quote (and bind your buyer lot key)'),
+                   ('buy', 'check the held sale and its invoice, sign, and get the invoice to pay'),
+                   ('sell', "the seller's next step: bind, split, pay from the lot key, get the payment hash"),
+                   ('release', 'release the held sale once your node shows the payment accepted: prints the preimage')):
+        x = los.add_parser(nm, help=hp)
+        x.add_argument('deal_id')
+        if nm == 'sell':
+            x.add_argument('--deadline-hours', type=float, default=vl.DEFAULT_DEADLINE_HOURS, help='how long the sale may stay held')
+        lots_subs.append(x)
+    x = los.add_parser('decline', help='decline a lot quote')
+    x.add_argument('deal_id')
+    x.add_argument('--reason', default='')
+    lots_subs.append(x)
+    x = los.add_parser('invoice', help='attach your hold invoice (for the payment hash `sell` named) to the held sale')
+    x.add_argument('deal_id')
+    x.add_argument('invoice')
+    lots_subs.append(x)
+    x = los.add_parser('complete', help='present the preimage your node returned: completes the sale')
+    x.add_argument('deal_id')
+    x.add_argument('preimage')
+    lots_subs.append(x)
+    for x in lots_subs:
+        x.add_argument('--server')
+        x.add_argument('--json', action='store_true', help='print JSON')
     au = sub.add_parser('audit', help='check the operator: the ledger a Valun server publishes against its tracker box on Ergo '
                                       'testnet, read from a chain source you name (read only)',
                         description=AUDIT_HELP, formatter_class=argparse.RawDescriptionHelpFormatter)
@@ -3980,7 +4130,7 @@ def main(argv=None):
                 'config': cmd_config, 'tools': cmd_tools, 'call': cmd_call, 'mcp': cmd_mcp, 'clearing': cmd_clearing,
                 'policy': cmd_policy, 'attempts': cmd_attempts, 'sandbox': cmd_sandbox, 'profile': cmd_profile,
                 'card': cmd_card, 'sell': cmd_sell, 'ergo': cmd_ergo, 'verify-check': cmd_verify_check,
-                'audit': cmd_audit}[args.cmd](args)
+                'audit': cmd_audit, 'lots': cmd_lots}[args.cmd](args)
     except ProfileUnreadable as e:      # doctor and status say it themselves; stderr: stdout carries `valun mcp`'s JSON
         print(f'valun {args.cmd}: {_unreadable_text(args, e)}', file=sys.stderr)
         return 1

@@ -1,0 +1,201 @@
+"""Lot sales (fix inbox #217; valun/lots.py): the lot key, its binding, the held condition, the BOLT11 check a buyer makes,
+the quote's signed price line, recovery from the deal list, and the profile switch (off by default)."""
+import contextlib
+import hashlib
+import io
+import json
+import os
+import tempfile
+import unittest
+from unittest import mock
+
+from valun import basis as vb
+from valun import cli
+from valun import lots as vl
+from valun.client import ValunError
+
+SECRET = '11' * 32
+DEAL = 'vd_0123456789abcdef'
+# The cross-implementation vectors (js/test/lots.test.mjs has the same): the lot keys of profile secret 11..11 for DEAL.
+VECTORS = {'seller': '0260caa5a1e733a2310089016b9ad199a18fac12992990323059d138424afa12c0',
+           'buyer': '02c4d1a996402f19b3c7a63e8c19559a477fd98a7c4ce1a146eacfc34b756ba65f'}
+# BOLT11's own example (the spec's "Please send $3 for a cup of coffee to the same peer, within one minute").
+SPEC_INVOICE = ('lnbc2500u1pvjluezpp5qqqsyqcyq5rqwzqfqqqsyqcyq5rqwzqfqqqsyqcyq5rqwzqfqypqdq5xysxxatsyp3k7enxv4jsxqzpuaztrnwngzn3kdzw5hydl'
+                'zf03qdgm2hdq27cqv3agm2awhz5se903vruatfhq77w3ls4evs3ch9zw97j25emudupq63nyw24cg27h2rspfj9srp')
+
+
+class FakeStore:
+    def __init__(self, secret, state=None):
+        self._secret, self.state = secret, state or {}
+
+    def secret(self):
+        return self._secret
+
+    def update(self, fn):
+        fn(self.state)
+
+
+class FakeClient:
+    def __init__(self, secret, pid='vp_aaaaaaaaaaaa', deals=()):
+        self.store = FakeStore(secret, {'participant_id': pid})
+        self.pubkey = vb.public_key(bytes.fromhex(secret)).hex()
+        self._deals = list(deals)
+
+    def deals(self):
+        return self._deals
+
+    def _sign(self, text):
+        return vb.sign(text.encode('utf-8'), bytes.fromhex(self.store.secret()), bytes.fromhex(self.pubkey)).hex()
+
+
+def binding(c, deal_id, role, secret=None):
+    """A binding as Valun keeps it with the deal, made by client c (or, with secret, by the lot key of another secret)."""
+    pk = vl.lot_pubkey(secret or c.store.secret(), deal_id, role)
+    text = vl.binding_text(deal_id, role, pk)
+    return {'participant': c.store.state['participant_id'], 'pubkey': pk, 'text': text, 'signature': c._sign(text),
+            'lot_signature': vl.lot_sign(secret or c.store.secret(), deal_id, role, text.encode('utf-8'))}
+
+
+class Keys(unittest.TestCase):
+    def test_lot_keys_are_the_documented_derivation(self):
+        for role, want in VECTORS.items():
+            self.assertEqual(vl.lot_pubkey(SECRET, DEAL, role), want)
+            h = hashlib.sha256(b'basis/lot-key/1' + bytes.fromhex(SECRET) + DEAL.encode() + b'\x00' + role.encode()).digest()
+            self.assertEqual(vb.public_key((int.from_bytes(h, 'big') % vb.N).to_bytes(32, 'big')).hex(), want)
+        self.assertNotEqual(vl.lot_pubkey(SECRET, DEAL, 'seller'), vl.lot_pubkey(SECRET, 'vd_0123456789abcdee', 'seller'))
+        with self.assertRaises(ValunError):
+            vl.lot_pubkey(SECRET, DEAL, 'issuer')
+
+    def test_a_lot_signature_verifies_under_the_lot_key_only(self):
+        msg = b'any message'
+        sig = vl.lot_sign(SECRET, DEAL, 'buyer', msg)
+        self.assertTrue(vb.verify(bytes.fromhex(sig), msg, bytes.fromhex(VECTORS['buyer'])))
+        self.assertFalse(vb.verify(bytes.fromhex(sig), msg, bytes.fromhex(VECTORS['seller'])))
+
+    def test_messages(self):
+        self.assertEqual(vl.binding_text(DEAL, 'seller', VECTORS['seller']), f"valun/lot-key/1\n{DEAL}\nseller\n{VECTORS['seller']}")
+        A = vb.public_key(bytes.fromhex('22' * 32)).hex()
+        m = vl.held_condition_message(A, VECTORS['seller'], VECTORS['buyer'], 3, 1000, {'total': 3, 'timestamp': 999}, None, 'ab' * 32,
+                                      2000, 'cd' * 32, 'erg')
+        self.assertEqual(len(m), 205)
+        self.assertTrue(m.startswith(b'basis/held-transfer/1'))
+        self.assertEqual(vl.decision_message('ef' * 32, 'cd' * 32), b'basis/held-decision/1' + bytes.fromhex('ef' * 32) + b'\x01' + bytes.fromhex('cd' * 32))
+
+
+class Invoices(unittest.TestCase):
+    def test_the_spec_example(self):
+        r = vl.bolt11(SPEC_INVOICE)
+        self.assertEqual((r['network'], r['amount_sat'], r['expiry_s'], r['timestamp']), ('bc', 250000, 60, 1496314658))
+        self.assertEqual(r['payment_hash'], '0001020304050607080900010203040506070809000102030405060708090102')
+
+    def test_a_changed_invoice_is_refused(self):
+        bad = SPEC_INVOICE[:20] + ('q' if SPEC_INVOICE[20] != 'q' else 'p') + SPEC_INVOICE[21:]
+        with self.assertRaises(ValunError) as e:
+            vl.bolt11(bad)
+        self.assertEqual(e.exception.code, 'bad_invoice')
+        for x in ('', 'hello', 'lnbc1', None):
+            with self.assertRaises(ValunError):
+                vl.bolt11(x)
+
+
+class Quotes(unittest.TestCase):
+    def test_the_signed_price_line(self):
+        title, desc, deliverable = vl.quote_text('b', 'd', 'a', 3_000_000, 'nanoERG', 3100)
+        terms = {'service': {'title': title, 'description': desc, 'deliverable': deliverable}}
+        self.assertEqual(vl.price_sat_of(terms), 3100)
+        self.assertIsNone(vl.price_sat_of({'service': {'description': 'an ordinary job'}}))
+        self.assertIsNone(vl.price_sat_of({'service': {'description': 'valun-lot/1 price_sat=abc'}}))
+
+
+class Recovery(unittest.TestCase):
+    def deal(self, did, seller, buyer, lot):
+        return {'id': did, 'status': 'paid_by_transfer', 'agreement': {'terms': {
+            'deal_id': did, 'payer': {'id': seller}, 'payee': {'id': buyer}, 'price': {'amount': 3_000_000, 'unit': 'nanoERG'},
+            'payment_issuer': {'id': 'vp_issuer00000'}, 'service': {'description': 'valun-lot/1 price_sat=3100'}}}, 'lot': lot}
+
+    def test_a_lot_is_found_again_from_the_deal_list_with_its_hold(self):
+        D = FakeClient(SECRET, 'vp_dddddddddddd')
+        lot = {'issuer': {'id': 'vp_issuer00000', 'pubkey': '02' + '33' * 32}, 'bindings': {'buyer': binding(D, DEAL, 'buyer')},
+               'hold': {'transfer_id': 'vt_0000000000000001', 'hold_id': 'aa' * 32, 'payment_hash': 'bb' * 32, 'deadline_ms': 5}}
+        found, refused = vl.recover(D, [self.deal(DEAL, 'vp_bbbbbbbbbbbb', 'vp_dddddddddddd', lot)])
+        self.assertEqual(refused, [])
+        r = found[DEAL]
+        self.assertEqual((r['role'], r['lot_pubkey'], r['issuer_id'], r['amount'], r['price_sat']),
+                         ('buyer', VECTORS['buyer'], 'vp_issuer00000', 3_000_000, 3100))
+        self.assertEqual((r['transfer_id'], r['hold_id'], r['payment_hash']), ('vt_0000000000000001', 'aa' * 32, 'bb' * 32))
+
+    def test_a_binding_this_profile_did_not_make_is_refused(self):
+        D, other = FakeClient(SECRET, 'vp_dddddddddddd'), FakeClient('44' * 32, 'vp_dddddddddddd')
+        forged = binding(other, DEAL, 'buyer')                       # another secret's lot key and registered key
+        half = dict(binding(D, DEAL, 'buyer'), signature=other._sign(vl.binding_text(DEAL, 'buyer', VECTORS['buyer'])))
+        for b, why in ((forged, 'derives'), (half, 'registered key')):
+            found, refused = vl.recover(D, [self.deal(DEAL, 'vp_bbbbbbbbbbbb', 'vp_dddddddddddd', {'bindings': {'buyer': b}})])
+            self.assertEqual(found, {})
+            self.assertIn(why, refused[0]['why'])
+
+    def test_another_participants_binding_checks_under_its_registered_key(self):
+        B, D = FakeClient('55' * 32, 'vp_bbbbbbbbbbbb'), FakeClient(SECRET, 'vp_dddddddddddd')
+        b = binding(B, DEAL, 'seller')
+        self.assertIsNone(vl.verify_binding(D, DEAL, 'seller', b, registered_key=B.pubkey))
+        self.assertIsNotNone(vl.verify_binding(D, DEAL, 'seller', b, registered_key=D.pubkey))
+
+    def test_deals_without_a_lot_or_a_binding_are_skipped(self):
+        D = FakeClient(SECRET, 'vp_dddddddddddd')
+        found, refused = vl.recover(D, [self.deal(DEAL, 'vp_bbbbbbbbbbbb', 'vp_dddddddddddd', None),
+                                        self.deal('vd_0000000000000002', 'vp_bbbbbbbbbbbb', 'vp_dddddddddddd', {'bindings': {}})])
+        self.assertEqual((found, refused), ({}, []))
+
+
+VECTORS_FILE = os.path.join(os.path.dirname(__file__), '..', '..', 'js', 'test', 'fixtures', 'lots-vectors.json')
+
+
+@unittest.skipUnless(os.path.exists(VECTORS_FILE), 'the JS client is not beside this one')
+class SharedVectors(unittest.TestCase):
+    """The vectors the JS client's lots.js is checked against are still what this client makes (so a change on either
+    side fails a test): regenerate them with js/test/fixtures/generate_lots_vectors.py after a deliberate change."""
+
+    def test_the_shared_vectors_are_this_clients(self):
+        with open(VECTORS_FILE, encoding='utf-8') as f:
+            v = json.load(f)
+        for k in v['keys']:
+            self.assertEqual(vl.lot_pubkey(k['secret'], k['deal_id'], k['role']), k['pubkey'])
+        for b in v['bindings']:
+            self.assertIsNone(vl.verify_binding(None, b['deal_id'], b['role'], b, registered_key=b['registered_key']))
+        for c in v['held_conditions']:
+            x = c['input']
+            self.assertEqual(vl.held_condition_message(x['issuer'], x['fromKey'], x['toKey'], x['amount'], x['timestamp'], x['fromBefore'],
+                                                       x['toBefore'], x['paymentHash'], x['deadlineMs'], x['nft'], x['denomination']).hex(), c['message_hex'])
+        for d in v['decisions']:
+            self.assertEqual(vl.decision_message(d['hold_id'], d['nft'], d['release']).hex(), d['message_hex'])
+        for i in v['invoices']:
+            self.assertEqual(vl.bolt11(i['invoice']), i['decoded'])
+        for q in v['quotes']:
+            self.assertEqual(vl.price_sat_of(q['terms']), q['price_sat'])
+
+
+class Switch(unittest.TestCase):
+    def run_cli(self, home, *argv):
+        out = io.StringIO()
+        with contextlib.redirect_stdout(out):
+            code = cli.main(list(argv))
+        return code, out.getvalue()
+
+    def test_lot_sales_are_off_until_the_profile_turns_them_on(self):
+        with tempfile.TemporaryDirectory() as home, mock.patch.dict(os.environ, {'VALUN_HOME': home}):
+            os.environ.pop('VALUN_PROFILE', None)
+            os.makedirs(os.path.join(home, 'profiles'))
+            path = os.path.join(home, 'profiles', 'default.json')
+            with open(path, 'w', encoding='utf-8') as f:
+                json.dump({'server': 'http://127.0.0.1:9', 'participant_id': 'vp_0a0a0a0a0a0a', 'network': 'valun-testnet-1',
+                           'secret': SECRET, 'agent_token': 'vpa_' + 'x' * 32}, f)
+            code, out = self.run_cli(home, 'lots', 'list')
+            self.assertEqual(code, 1)
+            self.assertIn('Lot sales are a preview, off', out)
+            code, out = self.run_cli(home, 'config', 'lot_sales', 'on')
+            self.assertEqual(code, 0, out)
+            with open(path, encoding='utf-8') as f:
+                self.assertIs(json.load(f)['lot_sales'], True)
+
+
+if __name__ == '__main__':
+    unittest.main()

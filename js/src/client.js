@@ -21,6 +21,7 @@ import {get as pyGet, isDict, or, pyEq, repr, str, strip, truthy, cpSlice, cpLen
 import {randomBytes as defaultRandomBytes} from './random.js';
 import * as records from './records.js';
 import * as ergo from './ergo.js';
+import * as lots from './lots.js';
 
 const HOUR = 3600_000;
 const NOTE_CLOCK_TOLERANCE_MS = 10 * 60_000;
@@ -1394,6 +1395,41 @@ export class Client {
   inbox() { return this.request('GET', '/pilot/v1/inbox'); }
   deals() { return this.request('GET', '/pilot/v1/deals'); }
   deal(dealId) { return this.request('GET', `/pilot/v1/deals/${seg(dealId)}`); }
+
+  // ---- lot sales (fix inbox #217; lots.js): a preview, off by default (state.lot_sales = true) ----
+  #lotsOn() {
+    if (!this.state[lots.STATE_FLAG]) throw new ValunError('lots_off', 'lot sales are a preview, off in this profile (set lot_sales on)');
+  }
+  /** This profile's lot key (hex) for a deal and a role (seller | buyer): derived from its secret, never sent. */
+  lotPubkey(dealId, role) {
+    this.#lotsOn();
+    const s = this.#secretBytes();
+    try { return lots.lotPubkey(s, dealId, role); } finally { s.fill(0); }
+  }
+  /** GET /deals/{id}/lot: the lot sale, its lot edges' notes (owned, collectable now) and the issuer's reserve capacity. */
+  lotView(dealId) {
+    this.#lotsOn();
+    return this.request('GET', `/pilot/v1/deals/${seg(dealId)}/lot`);
+  }
+  /**
+   * This profile's lots found in its Valun deal list (lots.recover: each binding checked against the key this profile
+   * derives and its registered key); those its records (state.lots) lack are saved there. {found, refused, recovered}.
+   */
+  async recoverLots() {
+    this.#lotsOn();
+    const r = lots.recover(await this.deals(), {participantId: this.state.participant_id, registeredKey: this.pubkey,
+      lotPubkeyOf: (d, role) => this.lotPubkey(d, role)});
+    const have = isDict(this.state[lots.STATE_KEY]) ? this.state[lots.STATE_KEY] : {};
+    const recovered = Object.keys(r.found).filter(d => !have[d]?.lot_pubkey);
+    if (recovered.length) {
+      await this.#update(state => {
+        const l = isDict(state[lots.STATE_KEY]) ? state[lots.STATE_KEY] : {};
+        for (const d of recovered) l[d] = {...(l[d] || {}), ...r.found[d]};
+        state[lots.STATE_KEY] = l;
+      });
+    }
+    return {...r, recovered};
+  }
   directory() { return this.request('GET', '/pilot/v1/participants', undefined, {auth: false}); }
   participant(pid) { return this.request('GET', `/pilot/v1/participants/${seg(pid)}`, undefined, {auth: false}); }
   ledger() { return this.request('GET', '/pilot/v1/ledger', undefined, {auth: false}); }

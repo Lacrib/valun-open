@@ -1,0 +1,185 @@
+{
+ "meta": {
+  "generator": "js/test/fixtures/generate_lots_vectors.py",
+  "from": "python/src/valun/lots.py"
+ },
+ "keys": [
+  {
+   "secret": "1111111111111111111111111111111111111111111111111111111111111111",
+   "deal_id": "vd_0123456789abcdef",
+   "role": "seller",
+   "pubkey": "0260caa5a1e733a2310089016b9ad199a18fac12992990323059d138424afa12c0"
+  },
+  {
+   "secret": "1111111111111111111111111111111111111111111111111111111111111111",
+   "deal_id": "vd_0123456789abcdef",
+   "role": "buyer",
+   "pubkey": "02c4d1a996402f19b3c7a63e8c19559a477fd98a7c4ce1a146eacfc34b756ba65f"
+  },
+  {
+   "secret": "1111111111111111111111111111111111111111111111111111111111111111",
+   "deal_id": "vd_fedcba9876543210",
+   "role": "seller",
+   "pubkey": "035323dbfbf39051118d2f4a0d110aadc599ad5a5631524e64b6113e60c7d58008"
+  },
+  {
+   "secret": "1111111111111111111111111111111111111111111111111111111111111111",
+   "deal_id": "vd_fedcba9876543210",
+   "role": "buyer",
+   "pubkey": "03f2364df4d31c1a21d89af93def01448e701ad19e4e2a803b9f57419662af39bc"
+  },
+  {
+   "secret": "7f7f7f7f7f7f7f7f7f7f7f7f7f7f7f7f7f7f7f7f7f7f7f7f7f7f7f7f7f7f7f01",
+   "deal_id": "vd_0123456789abcdef",
+   "role": "seller",
+   "pubkey": "02f85b43099e126cc00429f3884e2369a178efd9095c78ee3b64b679e34c057959"
+  },
+  {
+   "secret": "7f7f7f7f7f7f7f7f7f7f7f7f7f7f7f7f7f7f7f7f7f7f7f7f7f7f7f7f7f7f7f01",
+   "deal_id": "vd_0123456789abcdef",
+   "role": "buyer",
+   "pubkey": "02a99419f6f3833075d1fbfc2f94fff256905f9ace3d280a235a24e20f2793ce7c"
+  },
+  {
+   "secret": "7f7f7f7f7f7f7f7f7f7f7f7f7f7f7f7f7f7f7f7f7f7f7f7f7f7f7f7f7f7f7f01",
+   "deal_id": "vd_fedcba9876543210",
+   "role": "seller",
+   "pubkey": "02226abf24eef6ef762097ce57f1706d7f0ed126faad69f0df9501447fcdcc9ab3"
+  },
+  {
+   "secret": "7f7f7f7f7f7f7f7f7f7f7f7f7f7f7f7f7f7f7f7f7f7f7f7f7f7f7f7f7f7f7f01",
+   "deal_id": "vd_fedcba9876543210",
+   "role": "buyer",
+   "pubkey": "02adeff6d1919f2fc1ba6ed1032a766b931d81a7f5e9bfabc4a9a77374bfe0c366"
+  }
+ ],
+ "bindings": [
+  {
+   "deal_id": "vd_0123456789abcdef",
+   "role": "seller",
+   "registered_key": "034f355bdcb7cc0af728ef3cceb9615d90684bb5b2ca5f859ab0f0b704075871aa",
+   "pubkey": "0260caa5a1e733a2310089016b9ad199a18fac12992990323059d138424afa12c0",
+   "text": "valun/lot-key/1\nvd_0123456789abcdef\nseller\n0260caa5a1e733a2310089016b9ad199a18fac12992990323059d138424afa12c0",
+   "signature": "02b6733c4b6c70866b16fd02040bc5c56d837b4f837b8524dcc35769a958304a9c0c21398506e5618c07a1c60d9549ac81b200ee2d0667046733764bb3f5a973b5",
+   "lot_signature": "030666cd9b4e3306adfe1b44954e5ff502d305639e83b342af085fc56e15d97741768c08f606465ec9547c3e2b0fbf79cf4b4d5a14fad2f5f19763ae488bf70ffe"
+  },
+  {
+   "deal_id": "vd_0123456789abcdef",
+   "role": "buyer",
+   "registered_key": "034f355bdcb7cc0af728ef3cceb9615d90684bb5b2ca5f859ab0f0b704075871aa",
+   "pubkey": "02c4d1a996402f19b3c7a63e8c19559a477fd98a7c4ce1a146eacfc34b756ba65f",
+   "text": "valun/lot-key/1\nvd_0123456789abcdef\nbuyer\n02c4d1a996402f19b3c7a63e8c19559a477fd98a7c4ce1a146eacfc34b756ba65f",
+   "signature": "03fce8c2be211663efc852a9923f967cbc959dfc9f38e9e44e8ae2e15e7055ba3928779da161e986c9e4512ab8ec1f3f0cb920dde1c33a9d0ae6e29e7382eceecd",
+   "lot_signature": "03ff4e20bde3ecb44f6806016b5468b3d5ab7f5bcaaec28ce7aa748b5e1616baeb790a73c68dbaa9425bb5b2a5e558322ab5d85603ebaffc3555c8f4b2257379dd"
+  },
+  {
+   "deal_id": "vd_0123456789abcdef",
+   "role": "seller",
+   "registered_key": "03877bf7fc997e3038cd6c6be7cb769edb84b33be819d1b3422ed8fe6e0bacc59f",
+   "pubkey": "02f85b43099e126cc00429f3884e2369a178efd9095c78ee3b64b679e34c057959",
+   "text": "valun/lot-key/1\nvd_0123456789abcdef\nseller\n02f85b43099e126cc00429f3884e2369a178efd9095c78ee3b64b679e34c057959",
+   "signature": "020d7bb02dcb5eb9c78facb5365bfe85de69f01f2d26d560d0fdec2e15aa1075b24c2170628c579ccf5be7de5def4049ce85978edb34fc3989358fe87f90474d0a",
+   "lot_signature": "0316eb9e737ee94b25e9710b8c4a426d7f5bdd7d818030328fdfe2a0b141f0ffe23f32567ada3368211aaeaca1b1a1912bf10fb04b12d47408029c763e1e799e9f"
+  },
+  {
+   "deal_id": "vd_0123456789abcdef",
+   "role": "buyer",
+   "registered_key": "03877bf7fc997e3038cd6c6be7cb769edb84b33be819d1b3422ed8fe6e0bacc59f",
+   "pubkey": "02a99419f6f3833075d1fbfc2f94fff256905f9ace3d280a235a24e20f2793ce7c",
+   "text": "valun/lot-key/1\nvd_0123456789abcdef\nbuyer\n02a99419f6f3833075d1fbfc2f94fff256905f9ace3d280a235a24e20f2793ce7c",
+   "signature": "02c146bea1c2127bc0b224ffe48c9e0d53d2889cb4fab85da31e7fbe9794769ee52917421fe0328053a938a096f006635c9e45c32099ceff63f1e9ff73c1ae0117",
+   "lot_signature": "0272977dc637ba388df7ee6e8897c4d07edc1fa120365dc86eb994d3bf05ac2e57584bedaa9beca609328a13ec6129551be12bfc2043284d051bd88625e34b4c43"
+  }
+ ],
+ "held_conditions": [
+  {
+   "input": {
+    "issuer": "02466d7fcae563e5cb09a0d1870bb580344804617879a14949cf22285f1bae3f27",
+    "fromKey": "0260caa5a1e733a2310089016b9ad199a18fac12992990323059d138424afa12c0",
+    "toKey": "02c4d1a996402f19b3c7a63e8c19559a477fd98a7c4ce1a146eacfc34b756ba65f",
+    "amount": 3000000,
+    "timestamp": 1764000000999,
+    "fromBefore": {
+     "total": 3000000,
+     "timestamp": 1764000000000
+    },
+    "toBefore": null,
+    "paymentHash": "abababababababababababababababababababababababababababababababab",
+    "deadlineMs": 1764086400000,
+    "nft": "cdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcd",
+    "denomination": "erg"
+   },
+   "message_hex": "62617369732f68656c642d7472616e736665722f31b07fbc1f86891d95fe5964c44e913d1cc6f8ac008330a3764e4aa4a834988c955897444c1ba00d51d963c59fb6209082e9b458e0c24dea22816a09a3513820bc00000000002dc6c00000019ab697ebe700000000002dc6c00000019ab697e80000000000000000000000000000000000abababababababababababababababababababababababababababababababab0000019abbbe4400cdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcd"
+  },
+  {
+   "input": {
+    "issuer": "02466d7fcae563e5cb09a0d1870bb580344804617879a14949cf22285f1bae3f27",
+    "fromKey": "0260caa5a1e733a2310089016b9ad199a18fac12992990323059d138424afa12c0",
+    "toKey": "02c4d1a996402f19b3c7a63e8c19559a477fd98a7c4ce1a146eacfc34b756ba65f",
+    "amount": 3000000,
+    "timestamp": 1764000000999,
+    "fromBefore": {
+     "total": 3000000,
+     "timestamp": 1764000000000
+    },
+    "toBefore": {
+     "total": 5,
+     "timestamp": 1764000000500
+    },
+    "paymentHash": "abababababababababababababababababababababababababababababababab",
+    "deadlineMs": 1764086400000,
+    "nft": "cdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcd",
+    "denomination": "erg"
+   },
+   "message_hex": "62617369732f68656c642d7472616e736665722f31b07fbc1f86891d95fe5964c44e913d1cc6f8ac008330a3764e4aa4a834988c955897444c1ba00d51d963c59fb6209082e9b458e0c24dea22816a09a3513820bc00000000002dc6c00000019ab697ebe700000000002dc6c00000019ab697e80000000000000000050000019ab697e9f4abababababababababababababababababababababababababababababababab0000019abbbe4400cdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcd"
+  }
+ ],
+ "decisions": [
+  {
+   "hold_id": "efefefefefefefefefefefefefefefefefefefefefefefefefefefefefefefef",
+   "nft": "cdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcd",
+   "release": true,
+   "message_hex": "62617369732f68656c642d6465636973696f6e2f31efefefefefefefefefefefefefefefefefefefefefefefefefefefefefefefef01cdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcd"
+  },
+  {
+   "hold_id": "efefefefefefefefefefefefefefefefefefefefefefefefefefefefefefefef",
+   "nft": "cdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcd",
+   "release": false,
+   "message_hex": "62617369732f68656c642d6465636973696f6e2f31efefefefefefefefefefefefefefefefefefefefefefefefefefefefefefefef00cdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcd"
+  }
+ ],
+ "invoices": [
+  {
+   "invoice": "lnbc2500u1pvjluezpp5qqqsyqcyq5rqwzqfqqqsyqcyq5rqwzqfqqqsyqcyq5rqwzqfqypqdq5xysxxatsyp3k7enxv4jsxqzpuaztrnwngzn3kdzw5hydlzf03qdgm2hdq27cqv3agm2awhz5se903vruatfhq77w3ls4evs3ch9zw97j25emudupq63nyw24cg27h2rspfj9srp",
+   "decoded": {
+    "network": "bc",
+    "amount_msat": 250000000,
+    "amount_sat": 250000,
+    "timestamp": 1496314658,
+    "payment_hash": "0001020304050607080900010203040506070809000102030405060708090102",
+    "payee_node": null,
+    "expiry_s": 60
+   }
+  }
+ ],
+ "quotes": [
+  {
+   "terms": {
+    "service": {
+     "title": "Lot sale: 3000000 nanoERG (0.003 tERG) of issuer-a's note for 3100 sat over Lightning",
+     "description": "valun-lot/1 price_sat=3100. seller-b sells buyer-d 3000000 nanoERG (0.003 tERG) of issuer-a's note, paid by transfer onto a lot key of buyer-d's. buyer-d pays 3100 sat over Lightning to seller-b's hold invoice, which comes with the held sale; buyer-d pays only once the tracker holds the sale, and the sale completes only with that invoice's preimage.",
+     "deliverable": "buyer-d's word that it is ready to pay 3100 sat over Lightning (valun-lot/1)"
+    }
+   },
+   "price_sat": 3100
+  },
+  {
+   "terms": {
+    "service": {
+     "description": "an ordinary job"
+    }
+   },
+   "price_sat": null
+  }
+ ]
+}

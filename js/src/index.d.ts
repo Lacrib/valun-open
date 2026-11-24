@@ -588,6 +588,12 @@ export class Client {
   inbox(): Promise<Record<string, unknown>>;
   deals(): Promise<DealView[]>;
   deal(dealId: string): Promise<DealView>;
+  /** Lot sales (fix inbox #217), a preview: these throw lots_off unless state.lot_sales is true. This profile's lot key. */
+  lotPubkey(dealId: string, role: 'seller' | 'buyer'): string;
+  /** GET /deals/{id}/lot: the lot sale, its lot edges' notes (owned_amount, collectable_amount, collect_blocked_by), reserve capacity. */
+  lotView(dealId: string): Promise<Record<string, unknown>>;
+  /** This profile's lots found in its deal list (each binding checked); those state.lots lacks are saved there. */
+  recoverLots(): Promise<{found: Record<string, lots.LotRecord>; refused: Array<{deal_id: string; role: string; why: string}>; recovered: string[]}>;
   directory(): Promise<Array<Record<string, unknown>>>;
   participant(participantId: string): Promise<Record<string, unknown>>;
   ledger(): Promise<Record<string, unknown>>;
@@ -981,6 +987,39 @@ export namespace ergo {
     {reserve_box_id: string; reserve_value: number; paid_nanoerg: number; fee_inputs: number};
   /** The agent's proveDlog proof of the reserve input, spliced into the tracker's fee-signed transaction (no ergo-lib). */
   function signRedemption(built: unknown, secretHex: string, options?: {randomBytes?: (n: number) => Uint8Array}): Record<string, unknown>;
+}
+
+/**
+ * Lot sales (fix inbox #217; the Python client's lots.py), a preview off by default: lot keys (SHA-256("basis/lot-key/1" ||
+ * profile secret || deal id || 0x00 || role) mod n), their bindings, the held condition, the BOLT11 check a buyer makes,
+ * the quote's signed price line, and recovery of a profile's lots from its deal list. Pure: no I/O.
+ */
+export namespace lots {
+  const LOT_KEY_TAG: 'basis/lot-key/1';
+  const ROLES: ReadonlyArray<'seller' | 'buyer'>;
+  const QUOTE_TAG: 'valun-lot/1';
+  const STATE_FLAG: 'lot_sales';
+  const STATE_KEY: 'lots';
+  interface LotRecord {
+    role: 'seller' | 'buyer'; lot_pubkey: string; issuer_id: string | null; issuer_pubkey: string | null; amount: number | null;
+    price_sat: number | null; counterparty: string | null; source: string; transfer_id?: string; hold_id?: string; payment_hash?: string; deadline_ms?: number;
+  }
+  interface Binding { pubkey: string; signature: string; lot_signature: string; text?: string; participant?: string; at?: string }
+  function lotSecret(secret: Uint8Array | string, dealId: string, role: 'seller' | 'buyer'): Uint8Array;
+  function lotPubkey(secret: Uint8Array | string, dealId: string, role: 'seller' | 'buyer'): string;
+  function lotSign(secret: Uint8Array | string, dealId: string, role: 'seller' | 'buyer', message: Uint8Array): string;
+  function bindingText(dealId: string, role: 'seller' | 'buyer', pubkey: string): string;
+  function heldConditionMessage(o: {issuer: string; fromKey: string; toKey: string; amount: number; timestamp: number;
+    fromBefore: {total: number; timestamp: number}; toBefore: {total: number; timestamp: number} | null; paymentHash: string; deadlineMs: number;
+    nft: string; denomination?: string}): Uint8Array;
+  function decisionMessage(holdId: string, nft: string, release?: boolean): Uint8Array;
+  function bolt11(invoice: string): {network: string; amount_msat: number | null; amount_sat: number | null; timestamp: number;
+    payment_hash: string; payee_node: string | null; expiry_s: number};
+  function termsOf(deal: unknown): Record<string, any> | null;
+  function priceSatOf(terms: unknown): number | null;
+  function verifyBinding(b: Binding | null | undefined, o: {dealId: string; role: 'seller' | 'buyer'; registeredKey: string; expectedPubkey?: string | null}): string | null;
+  function recover(deals: unknown[], o: {participantId: string; registeredKey: string; lotPubkeyOf: (dealId: string, role: 'seller' | 'buyer') => string}):
+    {found: Record<string, LotRecord>; refused: Array<{deal_id: string; role: string; why: string}>};
 }
 
 /**

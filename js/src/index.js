@@ -26,6 +26,9 @@ export * as ergo from './ergo.js';
 // The AVL+ digest a Basis tracker anchors on Ergo, from its notes (port of the Python avl.py; fix inbox #62, #66): check a
 // tracker box's R5 against the published ledger.
 export * as avl from './avl.js';
+// Lot sales (fix inbox #217), a preview off by default: lot keys, their bindings, the held condition, the BOLT11 check,
+// and recovery of a profile's lots from its deal list (port of the Python lots.py).
+export * as lots from './lots.js';
 export {blake2b, blake2b256, Blake2b} from './blake2b.js';
 export {sha256} from './sha256.js';
 export {bytesToHex, hexToBytes, utf8} from './bytes.js';
