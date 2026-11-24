@@ -703,6 +703,49 @@ class LotSales:
         return {'deal_id': deal_id, 'state': r.get('state'), 'transfer_state': (r.get('transfer') or {}).get('state'), 'say': [
             f"The sale is {r.get('state')}." + (' The claim is yours: `valun lots` shows it.' if r.get('state') == 'completed' else '')]}
 
+    # -- collecting on chain (fix inbox #226)
+    def collect(self, deal_id, amount=None, broadcast=False):
+        """Redeem on Ergo what this profile's lot key for the deal holds (`valun lots collect`). The lot comes from the
+        profile's records, else from the deal list (recover: its binding checked against this profile's keys). The amount
+        is, by default, all that can be collected now (the lot view's collectable_amount; none while the chain does not
+        commit the current total, with why). The tracker pays it to the lot key's own P2PK address, which only this
+        profile's secret can spend, and the lot key signs the redemption (client.redeem). Without broadcast nothing is
+        submitted."""
+        rec = records(self.c.store.state).get(deal_id) or {}
+        if not rec.get('lot_pubkey'):
+            found, refused = recover(self.c, self.c.deals() or [])
+            if deal_id not in found:
+                why = next((x['why'] for x in refused if x['deal_id'] == deal_id), 'no lot key of yours is bound to this deal')
+                raise ValunError('not_a_lot', f'nothing to collect for deal {deal_id}: {why}')
+            rec = found[deal_id]
+            remember(self.c, deal_id, **rec)
+        role = rec['role']
+        pk = lot_pubkey(self._secret(), deal_id, role)
+        if pk != rec['lot_pubkey']:
+            raise ValunError('bad_template', 'the lot record names another key than this profile derives; nothing was signed')
+        lv = self.lot_view(deal_id)
+        iss = lv.get('issuer') or {}
+        if not iss.get('id') or self.c._registered_key(iss['id']) != iss.get('pubkey'):
+            raise ValunError('bad_template', "the lot view's issuer is not a participant under its registered key; nothing was signed")
+        note = (lv.get('notes') or {}).get('buyer_lot' if role == 'buyer' else 'seller_lot') or {}
+        can = int(note.get('collectable_amount') or 0) if note.get('exists') else 0
+        if amount is not None and (not isinstance(amount, int) or isinstance(amount, bool) or amount < 1):
+            raise ValunError('invalid_field', 'amount: whole nanoERG to collect')
+        if can < 1:
+            raise ValunError('nothing_collectable', 'nothing can be collected on this lot key now: '
+                             + (note.get('collect_blocked_words') or 'it holds nothing that is owed'))
+        if amount is not None and amount > can:
+            raise ValunError('insufficient_claim', f'at most {can} can be collected on this lot key now')
+        want = can if amount is None else amount
+        r = self.c.redeem(iss['id'], want, broadcast=broadcast, recipient_pubkey=pk, secret_hex=lot_secret(self._secret(), deal_id, role).hex())
+        if broadcast:
+            remember(self.c, deal_id, collect_tx=r.get('tx_id'), collected_amount=want)
+        out = {k: v for k, v in r.items() if k != 'signed'}
+        say = (f"Collected {amount_text(want, self.c.unit)} of {iss.get('handle') or iss['id']}'s note on your {role} lot key: paid to "
+               f"{r.get('address')} (your lot key's own address), transaction {r.get('tx_id')}." if broadcast else
+               f"Checked and signed a redemption of {amount_text(want, self.c.unit)} to {r.get('address')}, NOT submitted: add --broadcast.")
+        return {**out, 'deal_id': deal_id, 'role': role, 'say': [say]}
+
     # -- the issuer
     def tasks(self):
         """Sign what waits for this participant as the issuer of lot sales: splits (its debt moved from a holder's

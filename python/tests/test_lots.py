@@ -215,5 +215,62 @@ class ListWords(unittest.TestCase):
         self.assertIn('NOT the key your record names', '\n'.join(cli._lot_lines(dict(row, lot_key_matches_record=False), 'nanoERG')))
 
 
+class Collect(unittest.TestCase):
+    """`valun lots collect` (fix inbox #226): what the lot key holds, redeemed with the lot key, to its own address."""
+    ISSUER = vb.public_key(bytes.fromhex('22' * 32)).hex()
+
+    def client(self, collectable, exists=True, records=None):
+        D = FakeClient(SECRET, 'vp_dddddddddddd')
+        if records is not None:
+            D.store.state['lots'] = records
+        lot = {'issuer': {'id': 'vp_issuer00000', 'pubkey': self.ISSUER}, 'bindings': {'buyer': binding(D, DEAL, 'buyer')}}
+        D._deals = [Recovery.deal(None, DEAL, 'vp_bbbbbbbbbbbb', 'vp_dddddddddddd', lot)]
+        view = dict(lot, notes={'buyer_lot': {'exists': exists, 'owned_amount': 3_000_000, 'collectable_amount': collectable,
+                                              'collect_blocked_words': None if collectable else 'this total is not committed on chain yet'}})
+        D.unit, D.redeemed = 'nanoERG', []
+        D.request = lambda method, path, body=None: view if path == f'/pilot/v1/deals/{DEAL}/lot' else self.fail(f'unexpected {method} {path}')
+        D._registered_key = lambda pid: self.ISSUER
+        D.redeem = lambda issuer, amount, broadcast=False, recipient_pubkey=None, secret_hex=None: (
+            D.redeemed.append((issuer, amount, broadcast, recipient_pubkey, secret_hex))
+            or {'broadcast': broadcast, 'tx_id': 'ab' * 32, 'address': '3Wlot', 'amount': amount, 'signed': {'id': 'x'}})
+        return D
+
+    def test_collects_all_that_is_collectable_with_the_lot_key_after_recovering_the_lot(self):
+        D = self.client(3_000_000)
+        r = vl.LotSales(D).collect(DEAL, broadcast=True)
+        issuer, amount, broadcast, pk, secret = D.redeemed[0]
+        self.assertEqual((issuer, amount, broadcast, pk), ('vp_issuer00000', 3_000_000, True, VECTORS['buyer']))
+        self.assertEqual(vb.public_key(bytes.fromhex(secret)).hex(), VECTORS['buyer'], 'signed with the lot key, not the registered key')
+        self.assertNotIn('signed', r)
+        self.assertEqual(D.store.state['lots'][DEAL]['source'], 'recovered from the deal list')
+        self.assertEqual(D.store.state['lots'][DEAL]['collect_tx'], 'ab' * 32)
+
+    def test_nothing_collectable_or_too_much_is_refused_before_anything_is_signed(self):
+        D = self.client(0)
+        with self.assertRaises(ValunError) as e:
+            vl.LotSales(D).collect(DEAL)
+        self.assertEqual(e.exception.code, 'nothing_collectable')
+        self.assertIn('not committed on chain yet', str(e.exception))
+        D = self.client(3_000_000)
+        for amount, code in ((3_000_001, 'insufficient_claim'), (0, 'invalid_field'), (True, 'invalid_field')):
+            with self.assertRaises(ValunError) as e:
+                vl.LotSales(D).collect(DEAL, amount=amount)
+            self.assertEqual(e.exception.code, code)
+        self.assertEqual(D.redeemed, [])
+        D = self.client(3_000_000, records={DEAL: {'role': 'buyer', 'lot_pubkey': VECTORS['seller']}})
+        with self.assertRaises(ValunError) as e:
+            vl.LotSales(D).collect(DEAL)
+        self.assertEqual(e.exception.code, 'bad_template', 'a record naming another key is never signed for')
+
+    def test_redeem_takes_a_lot_key_only_with_its_own_secret(self):
+        from types import SimpleNamespace
+        from valun import client as vc
+        fake = SimpleNamespace(_on_testnet=lambda: None)
+        for pk, secret in ((VECTORS['buyer'], None), (None, '11' * 32), (VECTORS['buyer'], '44' * 32)):
+            with self.assertRaises(ValunError) as e:
+                vc.Client.redeem(fake, 'vp_issuer00000', 3_000_000, recipient_pubkey=pk, secret_hex=secret)
+            self.assertEqual(e.exception.code, 'invalid_field')
+
+
 if __name__ == '__main__':
     unittest.main()

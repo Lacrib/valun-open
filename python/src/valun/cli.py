@@ -2651,6 +2651,8 @@ def cmd_lots(args):
             out = L.buy(args.deal_id)
         elif act == 'complete':
             out = L.complete(args.deal_id, args.preimage)
+        elif act == 'collect':
+            out = L.collect(args.deal_id, args.amount, args.broadcast)
         elif act == 'tasks':
             out = {'done': L.tasks()}
         else:
@@ -4067,6 +4069,11 @@ def main(argv=None):
     x = los.add_parser('complete', help='present the preimage your node returned: completes the sale')
     x.add_argument('deal_id')
     x.add_argument('preimage')
+    lots_subs.append(x)
+    x = los.add_parser('collect', help="redeem on Ergo what your lot key holds, paid to that key's own address (submitted only with --broadcast)")
+    x.add_argument('deal_id')
+    x.add_argument('--amount', type=int, default=None, help='nanoERG to collect (default: all that can be collected now)')
+    x.add_argument('--broadcast', action='store_true')
     lots_subs.append(x)
     for x in lots_subs:
         x.add_argument('--server')

@@ -4022,13 +4022,22 @@ class Client:
         node.broadcast(r['signed'])
         return out
 
-    def redeem(self, issuer, amount, broadcast=False):
+    def redeem(self, issuer, amount, broadcast=False, recipient_pubkey=None, secret_hex=None):
         """Redeem `amount` nanoERG of the note `issuer` (a participant id or handle) issued to this agent, against the
         issuer's reserve: the tracker builds the transaction and pays its fee (POST /redemption/build), this client
         checks it (ergo.check_redemption), adds its own proof for the reserve input, and with `broadcast` submits it
-        (POST /redemption/submit). Without `broadcast` nothing is submitted (the tracker's build lapses)."""
+        (POST /redemption/submit). Without `broadcast` nothing is submitted (the tracker's build lapses).
+
+        recipient_pubkey and secret_hex (fix inbox #226, lot sales): one of this profile's lot keys and its secret, to
+        redeem what that key holds; the tracker pays it to that key's own address, and the lot key signs. Both or
+        neither; the secret must be the key's."""
         from . import ergo
         self._on_testnet()
+        if (recipient_pubkey is None) != (secret_hex is None):
+            raise ValunError('invalid_field', 'recipient_pubkey and secret_hex go together (a lot key and its secret)')
+        if recipient_pubkey is not None and vb.public_key(bytes.fromhex(secret_hex)).hex() != recipient_pubkey:
+            raise ValunError('invalid_field', 'secret_hex is not the secret of recipient_pubkey')
+        receiver = recipient_pubkey or self.pubkey
         if not isinstance(issuer, str) or not issuer:
             raise ValunError('invalid_field', 'issuer: the participant id or handle of the agent whose note you hold')
         if not isinstance(amount, int) or isinstance(amount, bool) or amount < 1:
@@ -4037,19 +4046,20 @@ class Client:
         node = self._ergo_node(chain)
         node.assert_testnet()
         reserve_tree = ergo.address_to_tree(chain['reserve_contract']) if chain.get('reserve_contract') else None
-        built = self.request('POST', '/pilot/v1/redemption/build', {'issuer': issuer, 'amount': amount})
+        built = self.request('POST', '/pilot/v1/redemption/build', {'issuer': issuer, 'amount': amount,
+                                                                    **({'recipient_pubkey': recipient_pubkey} if recipient_pubkey else {})})
         issuer_pubkey = ((built or {}).get('issuer') or {}).get('pubkey')
         if not isinstance(issuer_pubkey, str):
             raise ValunError('bad_redemption', 'the server named no issuer key')
         # The boxes it spends, as the Ergo node reports them (not the tracker's copies).
         input_boxes = redemption_input_boxes(node, built)
-        checked = ergo.check_redemption(built, issuer_pubkey=issuer_pubkey, recipient_pubkey=self.pubkey, amount=amount,
+        checked = ergo.check_redemption(built, issuer_pubkey=issuer_pubkey, recipient_pubkey=receiver, amount=amount,
                                         tracker_nft_id=chain.get('tracker_nft_id'), reserve_tree=reserve_tree,
                                         input_boxes=input_boxes)
-        signed = ergo.sign_redemption(built, self._secret().hex())
+        signed = ergo.sign_redemption(built, secret_hex if recipient_pubkey else self._secret().hex())
         explorer = chain.get('explorer')
         out = {'broadcast': bool(broadcast), 'tx_id': signed.get('id'), 'issuer': built['issuer'], 'amount': amount,
-               'reserve_box_id': checked['reserve_box_id'], 'address': ergo.p2pk_address(self.pubkey),
+               'reserve_box_id': checked['reserve_box_id'], 'address': ergo.p2pk_address(receiver),
                'explorer': f"{explorer}/en/transactions/{signed['id']}" if explorer and signed.get('id') else None}
         if not broadcast:
             return {**out, 'signed': signed}
