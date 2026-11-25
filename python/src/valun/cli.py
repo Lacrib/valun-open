@@ -2621,6 +2621,16 @@ def _lot_lines(r, unit):
     return out
 
 
+def _lnd_of(args):
+    """The party's own LND node for `lots release` / `lots complete` (all three --lnd-* options, or none)."""
+    given = [getattr(args, k, None) for k in ('lnd_rest', 'lnd_macaroon', 'lnd_tlscert')]
+    if not any(given):
+        return None
+    if not all(given):
+        raise vc.ValunError('bad_arguments', 'your node: --lnd-rest URL, --lnd-macaroon FILE and --lnd-tlscert FILE together')
+    return vl.LndRest(*given)
+
+
 def cmd_lots(args):
     """valun lots ...: lot sales (fix inbox #217), a preview off by default (`valun config lot_sales on`)."""
     store, c = _connected(args)
@@ -2646,11 +2656,11 @@ def cmd_lots(args):
         elif act == 'invoice':
             out = L.invoice(args.deal_id, args.invoice)
         elif act == 'release':
-            out = L.release(args.deal_id)
+            out = L.release(args.deal_id, _lnd_of(args), args.preimage_file)
         elif act == 'buy':
             out = L.buy(args.deal_id)
         elif act == 'complete':
-            out = L.complete(args.deal_id, args.preimage)
+            out = L.complete(args.deal_id, _lnd_of(args), args.preimage_file)
         elif act == 'collect':
             out = L.collect(args.deal_id, args.amount, args.broadcast)
         elif act == 'tasks':
@@ -2665,7 +2675,7 @@ def cmd_lots(args):
         return 0
     for line in out.get('say') or []:
         print(line)
-    for k in ('invoice', 'preimage'):
+    for k in ('invoice',):            # the preimage is never printed (TR-23f)
         if out.get(k):
             print(out[k])
     if act == 'quotes':
@@ -4051,8 +4061,7 @@ def main(argv=None):
                                              '(recovered from your deal list when your profile lacks them)')]
     for nm, hp in (('accept', 'accept a lot quote (and bind your buyer lot key)'),
                    ('buy', 'check the held sale and its invoice, sign, and get the invoice to pay'),
-                   ('sell', "the seller's next step: bind, split, pay from the lot key, get the payment hash"),
-                   ('release', 'release the held sale once your node shows the payment accepted: prints the preimage')):
+                   ('sell', "the seller's next step: bind, split, pay from the lot key, get the payment hash")):
         x = los.add_parser(nm, help=hp)
         x.add_argument('deal_id')
         if nm == 'sell':
@@ -4066,10 +4075,21 @@ def main(argv=None):
     x.add_argument('deal_id')
     x.add_argument('invoice')
     lots_subs.append(x)
-    x = los.add_parser('complete', help='present the preimage your node returned: completes the sale')
+    x = los.add_parser('release', help="once your node holds the buyer's payment: the tracker seals the preimage to your release key, "
+                                       'and your node settles it (--lnd-*) or it goes to a new 0600 file (--preimage-file); never printed')
     x.add_argument('deal_id')
-    x.add_argument('preimage')
     lots_subs.append(x)
+    lots_sinks = [x]
+    x = los.add_parser('complete', help='present the preimage your node received (--lnd-*) or from a file (--preimage-file): completes '
+                                        'the sale; never on the command line')
+    x.add_argument('deal_id')
+    lots_subs.append(x)
+    lots_sinks.append(x)
+    for x in lots_sinks:
+        x.add_argument('--lnd-rest', help="your own LND node's REST URL (https://host:port)")
+        x.add_argument('--lnd-macaroon', help='its macaroon file (release: the invoice macaroon; complete: the read-only one)')
+        x.add_argument('--lnd-tlscert', help='its tls.cert')
+        x.add_argument('--preimage-file', help='instead of a node: release writes a new 0600 file; complete reads one')
     x = los.add_parser('collect', help="redeem on Ergo what your lot key holds, paid to that key's own address (submitted only with --broadcast)")
     x.add_argument('deal_id')
     x.add_argument('--amount', type=int, default=None, help='nanoERG to collect (default: all that can be collected now)')

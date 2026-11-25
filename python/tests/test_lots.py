@@ -272,5 +272,170 @@ class Collect(unittest.TestCase):
             self.assertEqual(e.exception.code, 'invalid_field')
 
 
+try:
+    import cryptography  # noqa: F401  (the `lots` extra)
+    HAVE_PYCA = True
+except ImportError:
+    HAVE_PYCA = False
+SEALED_VECTOR = os.path.join(os.path.dirname(__file__), 'fixtures', 'tr23f-sealed-release.json')
+NFT_HEX = '42' * 32
+TERMS_HASH = 'ab' * 32
+
+
+class FakeNode:
+    """The seller's or buyer's own LND node, as LndRest answers: an invoice state, a settle, a payment's preimage."""
+
+    def __init__(self, state='ACCEPTED', fail_first_settle=False, preimage=None):
+        self.state, self.fail, self.settled, self.preimage = state, fail_first_settle, [], preimage
+
+    def invoice_state(self, payment_hash):
+        return self.state
+
+    def settle(self, preimage):
+        if self.fail:
+            self.fail = False
+            raise ValunError('lnd_unreachable', 'your node did not answer POST /v2/invoices/settle: ConnectionRefusedError')
+        self.settled.append(preimage)
+        self.state = 'SETTLED'
+
+    def payment_preimage(self, payment_hash):
+        return self.preimage
+
+
+class SealingRelay(FakeClient):
+    """The seller's client against a fake Valun relay and tracker that seal as TR-23f does (pyca/cryptography HPKE, the
+    tracker's info), after checking the lot key's signature over the sealed release message. The first box is kept: a
+    retry gets it again, byte for byte."""
+
+    def __init__(self, preimage):
+        super().__init__(SECRET, 'vp_bbbbbbbbbbbb')
+        self.unit, self.asked, self.box, self.preimage = 'nanoERG', [], None, preimage
+        self.hold_id, self.ph = 'cd' * 32, hashlib.sha256(preimage).hexdigest()
+        self.store.state['lots'] = {DEAL: {'role': 'seller', 'lot_pubkey': VECTORS['seller'], 'payment_hash': self.ph}}
+
+    def deal(self, deal_id):
+        return {'id': DEAL, 'status': 'paying_by_transfer', 'agreement': {'terms_hash': TERMS_HASH, 'terms': {
+            'deal_id': DEAL, 'payer': {'id': 'vp_bbbbbbbbbbbb'}, 'payee': {'id': 'vp_dddddddddddd'}, 'price': {'amount': 3_000_000},
+            'payment_issuer': {'id': 'vp_issuer00000'}, 'service': {'description': 'valun-lot/1 price_sat=3100'}}},
+            'lot': {'transfer_id': 'vt_0000000000000001', 'sale_ref': vl.sale_ref(DEAL, TERMS_HASH).hex()}}
+
+    def info(self):
+        return {'tracker_nft_id': NFT_HEX, 'denomination': 'erg'}
+
+    def request(self, method, path, body=None, **kw):
+        self.asked.append((method, path, body))
+        if path == '/pilot/v1/transfers/vt_0000000000000001':
+            return {'id': 'vt_0000000000000001', 'condition': {'hold_id': self.hold_id, 'payment_hash': self.ph}}
+        if path == '/pilot/v1/transfers/vt_0000000000000001/lot-release':
+            from cryptography.hazmat.primitives import hpke
+            from cryptography.hazmat.primitives.asymmetric.x25519 import X25519PublicKey
+            ref = bytes.fromhex(body['sale_ref'])
+            msg = vl.sealed_release_message(self.hold_id, body['release_pubkey'], ref, NFT_HEX)
+            assert vb.verify(bytes.fromhex(body['signature']), msg, bytes.fromhex(VECTORS['seller'])), 'signed by the seller lot key'
+            if self.box is None:
+                info = vl.seal_info(self.hold_id, self.ph, NFT_HEX, VECTORS['seller'], body['release_pubkey'], ref)
+                suite = hpke.Suite(hpke.KEM.X25519, hpke.KDF.HKDF_SHA256, hpke.AEAD.CHACHA20_POLY1305)
+                out = suite.encrypt(self.preimage, X25519PublicKey.from_public_bytes(bytes.fromhex(body['release_pubkey'])), info)
+                self.box = {'suite': vl.SEAL_SUITE, 'release_pubkey': body['release_pubkey'], 'sale_ref': body['sale_ref'],
+                            'enc': out[:32].hex(), 'ct': out[32:].hex()}
+            return {'hold_id': self.hold_id, 'state': 'released', 'sealed_release': self.box}
+        if path == '/pilot/v1/transfers/vt_0000000000000001/lot-complete':
+            return {'state': 'completed', 'transfer': {'state': 'applied'}}
+        raise AssertionError(f'unexpected {method} {path}')
+
+
+@unittest.skipUnless(HAVE_PYCA, 'needs the `lots` extra (cryptography)')
+class SealedRelease(unittest.TestCase):
+    """TR-23f in the seller's client: the release key bound to the exact sale, the tracker's box opened here only, and
+    the preimage handed to the node, never printed."""
+    P = bytes(range(32))
+
+    def test_messages_and_the_sale_reference_match_the_server_and_the_tracker(self):
+        self.assertEqual(vl.sale_ref(DEAL, TERMS_HASH).hex(), 'dd3ee19fc458f4ae1bfd2ca98c5bf5bbf63aa3dcc7e939bfc24dd7e57c96bd48')
+        m = vl.sealed_release_message('aa' * 32, 'bb' * 32, b'\xcc' * 32, NFT_HEX)
+        self.assertEqual((len(m), m[:21], m[53]), (150, b'basis/held-decision/2', 1))
+        info = vl.seal_info('aa' * 32, 'ee' * 32, NFT_HEX, VECTORS['seller'], 'bb' * 32, b'\xcc' * 32)
+        self.assertEqual((len(info), info[:17]), (210, b'basis/held-seal/1'))
+
+    def test_the_release_key_is_bound_to_the_exact_sale(self):
+        sk, pk = vl.release_key(SECRET, DEAL, TERMS_HASH, 'cd' * 32)
+        self.assertEqual(vl.release_key(SECRET, DEAL, TERMS_HASH, 'cd' * 32)[1], pk, 'derived again: the same key (a restart needs nothing stored)')
+        others = {vl.release_key(SECRET, 'vd_0000000000000001', TERMS_HASH, 'cd' * 32)[1], vl.release_key(SECRET, DEAL, 'ac' * 32, 'cd' * 32)[1],
+                  vl.release_key(SECRET, DEAL, TERMS_HASH, 'ce' * 32)[1], vl.release_key('44' * 32, DEAL, TERMS_HASH, 'cd' * 32)[1]}
+        self.assertEqual(len(others), 4)
+        self.assertNotIn(pk, others, 'another deal, agreement, hold or profile: another key')
+
+    def test_the_trackers_box_opens_here_and_under_no_other_info_or_key(self):
+        from cryptography.hazmat.primitives.asymmetric.x25519 import X25519PrivateKey
+        with open(SEALED_VECTOR, encoding='utf-8') as f:
+            v = json.load(f)
+        self.assertEqual(v['suite'], vl.SEAL_SUITE)
+        sk = X25519PrivateKey.from_private_bytes(bytes.fromhex(v['release_secret']))
+        box = {'enc': v['enc'], 'ct': v['ct']}
+        self.assertEqual(vl.open_sealed_release(sk, box, bytes.fromhex(v['info'])).hex(), v['preimage'])
+        for info, key in ((bytes.fromhex(v['info'])[:-1] + b'\x00', sk), (bytes.fromhex(v['info']), X25519PrivateKey.from_private_bytes(b'\x01' * 32))):
+            with self.assertRaises(ValunError) as e:
+                vl.open_sealed_release(key, box, info)
+            self.assertEqual(e.exception.code, 'bad_sealed_release')
+
+    def test_release_settles_through_the_node_and_a_retry_keeps_the_binding_never_showing_the_preimage(self):
+        c, node = SealingRelay(self.P), FakeNode(fail_first_settle=True)
+        with self.assertRaises(ValunError) as e:                  # the release went through; the node did not answer
+            vl.LotSales(c).release(DEAL, lnd=node)
+        self.assertEqual(e.exception.code, 'lnd_unreachable')
+        self.assertNotIn(self.P.hex(), str(e.exception))
+        first_box = dict(c.box)
+        out = vl.LotSales(c).release(DEAL, lnd=node)              # the same command again
+        self.assertEqual(node.settled, [self.P], 'the node got the preimage')
+        self.assertEqual(c.box, first_box, 'the retry got the same box')
+        self.assertEqual(out['box_sha256'], hashlib.sha256(bytes.fromhex(first_box['enc'] + first_box['ct'])).hexdigest())
+        self.assertEqual((out['release_pubkey'], out['sale_ref']), (first_box['release_pubkey'], vl.sale_ref(DEAL, TERMS_HASH).hex()))
+        seen = json.dumps(out) + json.dumps(c.store.state) + json.dumps([a for a in c.asked])
+        self.assertNotIn(self.P.hex(), seen, 'the preimage is in no output, record or request to Valun')
+        again = vl.LotSales(c).release(DEAL, lnd=node)            # settled: nothing asked again
+        self.assertEqual(again['delivered'], 'already settled')
+
+    def test_release_needs_one_destination_and_a_node_that_holds_the_payment(self):
+        c = SealingRelay(self.P)
+        for kw in ({}, {'lnd': FakeNode(), 'preimage_file': 'x'}):
+            with self.assertRaises(ValunError) as e:
+                vl.LotSales(c).release(DEAL, **kw)
+            self.assertEqual(e.exception.code, 'bad_arguments')
+        with self.assertRaises(ValunError) as e:
+            vl.LotSales(c).release(DEAL, lnd=FakeNode(state='OPEN'))
+        self.assertEqual(e.exception.code, 'not_paid_yet')
+        self.assertFalse([a for a in c.asked if a[1].endswith('/lot-release')], 'nothing was released')
+
+    def test_release_to_a_new_0600_file(self):
+        c = SealingRelay(self.P)
+        with tempfile.TemporaryDirectory() as d:
+            path = os.path.join(d, 'pre')
+            out = vl.LotSales(c).release(DEAL, preimage_file=path)
+            with open(path, encoding='ascii') as f:
+                self.assertEqual(f.read(), self.P.hex())
+            if os.name == 'posix':
+                self.assertEqual(os.stat(path).st_mode & 0o777, 0o600)
+            self.assertNotIn(self.P.hex(), json.dumps(out))
+            with self.assertRaises(ValunError) as e:
+                vl.LotSales(c).release(DEAL, preimage_file=path)
+            self.assertEqual(e.exception.code, 'bad_arguments', 'an existing file is never overwritten')
+
+    def test_complete_takes_the_preimage_from_the_node_or_a_file_never_the_command_line(self):
+        c = SealingRelay(self.P)
+        out = vl.LotSales(c).complete(DEAL, lnd=FakeNode(preimage=self.P))
+        self.assertEqual(out['state'], 'completed')
+        self.assertEqual(c.asked[-1][2], {'preimage': self.P.hex()})
+        with tempfile.TemporaryDirectory() as d:
+            path = os.path.join(d, 'pre')
+            with open(path, 'w', encoding='ascii') as f:
+                f.write('00' * 32)
+            with self.assertRaises(ValunError) as e:
+                vl.LotSales(c).complete(DEAL, preimage_file=path)
+            self.assertEqual(e.exception.code, 'bad_preimage')
+        with self.assertRaises(SystemExit):                       # argparse: no positional preimage any more
+            with contextlib.redirect_stderr(io.StringIO()):
+                cli.main(['lots', 'complete', DEAL, self.P.hex()])
+
+
 if __name__ == '__main__':
     unittest.main()

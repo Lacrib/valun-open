@@ -29,6 +29,7 @@ Every message is rebuilt here from the terms before it is signed (R1): the serve
 these terms give, or nothing is signed.
 """
 import hashlib
+import os
 import re
 import time
 
@@ -94,8 +95,131 @@ def held_condition_message(issuer, from_key, to_key, amount, timestamp, from_bef
 
 
 def decision_message(hold_id, nft, release=True) -> bytes:
-    """basis/held-decision/1: the payer's release (or refusal) of a held transfer."""
+    """basis/held-decision/1: the payer's release (or refusal) of a held transfer. A tracker with TR-23f takes only the
+    sealed release (sealed_release_message) for a release; this message remains for the buyer's abort."""
     return b'basis/held-decision/1' + bytes.fromhex(hold_id) + bytes([1 if release else 0]) + bytes.fromhex(nft)
+
+
+# ---------------------------------------------------------------- TR-23f: the release sealed to the seller's release key
+# The tracker answers a seller's release with the preimage sealed to an X25519 release key that only this profile can
+# derive, for one exact sale: RFC 9180 HPKE, base mode, one suite (SEAL_SUITE), through pyca/cryptography (the optional
+# `valun[lots]` extra, pinned to cryptography 50.0.2). Valun relays the sealed box only; this client opens it, checks it
+# against the payment hash, and hands the preimage straight to the seller's own node (or a new 0600 file). The preimage
+# is never printed, never on a command line, and never kept in the profile.
+SEALED_RELEASE_TAG = b'basis/held-decision/2'
+SEAL_INFO_TAG = b'basis/held-seal/1'
+SEAL_SUITE = 'DHKEM(X25519, HKDF-SHA256), HKDF-SHA256, ChaCha20Poly1305'
+RELEASE_KEY_SALT = b'valun/lot-release-key/1'
+LOTS_EXTRA = 'pip install "valun[lots]"'
+
+
+def sale_ref(deal_id, terms_hash) -> bytes:
+    """The exact signed sale a sealed release names: SHA-256 of `valun/lot-sale/1\\n{deal id}\\n{agreed terms hash}`
+    (Valun's lot section shows the same, `sale_ref`)."""
+    return hashlib.sha256(f'valun/lot-sale/1\n{deal_id}\n{terms_hash}'.encode('utf-8')).digest()
+
+
+def sealed_release_message(hold_id, release_pubkey, sale_ref_, nft) -> bytes:
+    """basis/held-decision/2 || holdId || 0x01 || releaseKey || saleRef || trackerNftId (150 bytes): what the seller's
+    lot key signs to have its release sealed to release_pubkey for that sale."""
+    m = SEALED_RELEASE_TAG + bytes.fromhex(hold_id) + b'\x01' + bytes.fromhex(release_pubkey) + sale_ref_ + bytes.fromhex(nft)
+    if len(m) != 150:
+        raise ValunError('bad_template', 'the sealed release message is not 150 bytes')
+    return m
+
+
+def seal_info(hold_id, payment_hash, nft, from_recipient, release_pubkey, sale_ref_) -> bytes:
+    """The HPKE info a sealed release is bound by: basis/held-seal/1 || holdId || paymentHash || trackerNftId ||
+    fromRecipient (the seller lot key, 33 bytes) || releaseKey || saleRef (210 bytes)."""
+    m = (SEAL_INFO_TAG + bytes.fromhex(hold_id) + bytes.fromhex(payment_hash) + bytes.fromhex(nft) + bytes.fromhex(from_recipient)
+         + bytes.fromhex(release_pubkey) + sale_ref_)
+    if len(m) != 210:
+        raise ValunError('bad_template', 'the seal info is not 210 bytes')
+    return m
+
+
+def _pyca():
+    try:
+        from cryptography.exceptions import InvalidTag
+        from cryptography.hazmat.primitives import hashes, hpke, serialization
+        from cryptography.hazmat.primitives.asymmetric.x25519 import X25519PrivateKey
+        from cryptography.hazmat.primitives.kdf.hkdf import HKDF
+    except ImportError:
+        raise ValunError('lots_extra_missing', f"a seller's sealed release needs pyca/cryptography: {LOTS_EXTRA}") from None
+    return {'InvalidTag': InvalidTag, 'hashes': hashes, 'hpke': hpke, 'serialization': serialization, 'X25519PrivateKey': X25519PrivateKey,
+            'HKDF': HKDF}
+
+
+def release_key(secret_hex, deal_id, terms_hash, hold_id):
+    """The seller's X25519 release key for one exact sale: HKDF-SHA256 (pyca/cryptography) of its seller lot secret, salt
+    `valun/lot-release-key/1`, info = deal id || 0x00 || agreed terms hash || 0x00 || hold id. Another deal, agreement or
+    hold gives another key. Derived again whenever needed, never stored. Returns (private key, public key hex)."""
+    p = _pyca()
+    info = deal_id.encode('utf-8') + b'\x00' + terms_hash.encode('ascii') + b'\x00' + bytes.fromhex(hold_id)
+    raw = p['HKDF'](algorithm=p['hashes'].SHA256(), length=32, salt=RELEASE_KEY_SALT, info=info).derive(lot_secret(secret_hex, deal_id, 'seller'))
+    sk = p['X25519PrivateKey'].from_private_bytes(raw)
+    pk = sk.public_key().public_bytes(p['serialization'].Encoding.Raw, p['serialization'].PublicFormat.Raw).hex()
+    return sk, pk
+
+
+def open_sealed_release(private_key, box, info) -> bytes:
+    """The 32-byte preimage in a sealed release box ({enc, ct} hex), opened with pyca/cryptography's HPKE under `info`.
+    bad_sealed_release when it does not open for this key and info."""
+    p = _pyca()
+    suite = p['hpke'].Suite(p['hpke'].KEM.X25519, p['hpke'].KDF.HKDF_SHA256, p['hpke'].AEAD.CHACHA20_POLY1305)
+    try:
+        pre = suite.decrypt(bytes.fromhex(box['enc'] + box['ct']), private_key, info)
+    except (p['InvalidTag'], ValueError, KeyError, TypeError):
+        raise ValunError('bad_sealed_release', 'the sealed release does not open for your release key and this sale') from None
+    if len(pre) != 32:
+        raise ValunError('bad_sealed_release', 'the sealed release does not hold a 32-byte preimage')
+    return pre
+
+
+class LndRest:
+    """A party's own LND node over its REST API: TLS checked against the node's own certificate (its tls.cert), and a
+    macaroon file (the invoice macaroon settles; the read-only one reads a payment). The preimage goes to the node in a
+    request body only. Errors name the request, never a secret."""
+
+    def __init__(self, url, macaroon_path, tlscert_path):
+        import ssl
+        if not (isinstance(url, str) and url.startswith('https://')):
+            raise ValunError('bad_arguments', "--lnd-rest: the https URL of your node's REST API")
+        self.url = url.rstrip('/')
+        with open(macaroon_path, 'rb') as f:
+            self._macaroon = f.read().hex()
+        self._tls = ssl.create_default_context(cafile=tlscert_path)
+
+    def call(self, method, path, body=None):
+        import json as _json
+        import urllib.error
+        import urllib.request
+        req = urllib.request.Request(self.url + path, method=method, data=None if body is None else _json.dumps(body).encode(),
+                                     headers={'Grpc-Metadata-macaroon': self._macaroon, 'Content-Type': 'application/json'})
+        where = f"{method} {path.split('?')[0]}"
+        try:
+            with urllib.request.urlopen(req, context=self._tls, timeout=20) as r:
+                return _json.load(r)
+        except urllib.error.HTTPError as e:
+            raise ValunError('lnd_refused', f'your node refused {where}: HTTP {e.code}') from None
+        except (urllib.error.URLError, OSError) as e:
+            raise ValunError('lnd_unreachable', f'your node did not answer {where}: {type(e).__name__}') from None
+
+    def invoice_state(self, payment_hash):
+        """OPEN, ACCEPTED (the buyer's payment is held), SETTLED or CANCELED."""
+        return (self.call('GET', f'/v1/invoice/{payment_hash}') or {}).get('state')
+
+    def settle(self, preimage: bytes):
+        import base64
+        self.call('POST', '/v2/invoices/settle', {'preimage': base64.b64encode(preimage).decode('ascii')})
+
+    def payment_preimage(self, payment_hash) -> bytes:
+        """The preimage of this node's succeeded payment for payment_hash."""
+        r = self.call('GET', '/v1/payments?include_incomplete=true&max_payments=1000&reversed=true') or {}
+        for x in r.get('payments') or []:
+            if x.get('payment_hash') == payment_hash and x.get('status') == 'SUCCEEDED' and re.fullmatch(r'[0-9a-f]{64}', x.get('payment_preimage') or ''):
+                return bytes.fromhex(x['payment_preimage'])
+        raise ValunError('not_paid', 'your node shows no succeeded payment for this payment hash')
 
 
 # ---------------------------------------------------------------- BOLT11, as far as a buyer needs to check one
@@ -557,25 +681,77 @@ class LotSales:
         return {'deal_id': deal_id, 'transfer_state': (r or {}).get('state'), 'say': [
             'Attached your invoice to the held sale. The issuer and the buyer sign it next; the buyer pays once the tracker holds it.']}
 
-    def release(self, deal_id):
-        """The seller releases the held sale once its node shows the buyer's payment accepted: the tracker answers the
-        preimage, for the seller's node to settle the invoice with. The preimage also completes the sale: whoever holds it
-        can. It is printed once and not kept in the profile."""
+    def release(self, deal_id, lnd=None, preimage_file=None):
+        """The seller's release (TR-23f), once its node holds the buyer's payment. This profile derives its release key
+        for this exact sale (release_key), its seller lot key signs sealed_release_message (the hold, the release key,
+        the sale reference), and the tracker answers the preimage sealed to that key, which Valun relays as a box. This
+        client opens it, checks it against the held sale's payment hash, and hands it straight on: with `lnd` (an
+        LndRest) its node settles the buyer's payment; with `preimage_file` it is written to that new file (mode 0600)
+        for the node. Exactly one of the two; with lnd, the node must show the payment held (ACCEPTED) first, and an
+        invoice settled already is reported as such without asking again. The preimage is never printed, never on a
+        command line and never kept in the profile. A retry is the same command: the tracker answers the same box."""
+        if (lnd is None) == (preimage_file is None):
+            raise ValunError('bad_arguments', 'name where the preimage goes: your node (--lnd-rest, --lnd-macaroon, --lnd-tlscert) or a new '
+                                              'file (--preimage-file PATH); it is never printed')
         d = self.deal(deal_id)
         role, t, iss, price = self._lot_terms(d)
         if role != 'seller':
             raise ValunError('not_your_role', 'only the seller releases')
         lv = d.get('lot') or self.lot_view(deal_id)
         tr = self._transfer(lv)
-        hid = ((tr or {}).get('condition') or {}).get('hold_id')
-        if not hid:
+        cond = (tr or {}).get('condition') or {}
+        hid, ph = cond.get('hold_id'), cond.get('payment_hash')
+        if not (hid and ph):
             raise ValunError('wrong_state', 'the sale is not held')
+        rec = records(self.c.store.state).get(deal_id) or {}
+        if rec.get('payment_hash') and rec['payment_hash'] != ph:
+            raise ValunError('bad_template', "the held sale's payment hash is not the one your invoice is for; nothing was released")
+        if lnd is not None:
+            state = lnd.invoice_state(ph)
+            if state == 'SETTLED':
+                remember(self.c, deal_id, released=True, settled=True)
+                return {'deal_id': deal_id, 'hold_id': hid, 'delivered': 'already settled', 'say': [
+                    "Your node settled the buyer's payment already; nothing more to release."]}
+            if state != 'ACCEPTED':
+                raise ValunError('not_paid_yet', f"your node does not hold the buyer's payment yet (invoice {state}); nothing was released")
+        else:
+            parent = os.path.dirname(os.path.abspath(preimage_file))
+            if os.path.lexists(preimage_file) or not os.path.isdir(parent) or not os.access(parent, os.W_OK):
+                raise ValunError('bad_arguments', '--preimage-file: a new file in a folder you can write; nothing was released')
+        terms_hash = (d.get('agreement') or {}).get('terms_hash')
+        if not (isinstance(terms_hash, str) and re.fullmatch(r'[0-9a-f]{64}', terms_hash)):
+            raise ValunError('bad_template', 'the deal shows no agreed terms hash')
+        sk, pk = release_key(self._secret(), deal_id, terms_hash, hid)
+        ref = sale_ref(deal_id, terms_hash)
+        if lv.get('sale_ref') not in (None, ref.hex()):
+            raise ValunError('bad_template', "the lot section names another sale reference than this deal's agreed terms give; nothing was released")
         n = _net(self.c)
-        r = _lots_route(self.c, 'POST', f"/pilot/v1/transfers/{tr['id']}/lot-release",
-                        {'signature': lot_sign(self._secret(), deal_id, 'seller', decision_message(hid, n['nft'], True))})
-        remember(self.c, deal_id, released=True, hold_id=hid)
-        return {'deal_id': deal_id, 'state': r.get('state'), 'preimage': r.get('preimage'), 'say': [
-            'Released. Settle your invoice on your own node with this preimage (shown once; anyone who holds it can complete the sale):']}
+        body = {'signature': lot_sign(self._secret(), deal_id, 'seller', sealed_release_message(hid, pk, ref, n['nft'])),
+                'release_pubkey': pk, 'sale_ref': ref.hex()}
+        r = _lots_route(self.c, 'POST', f"/pilot/v1/transfers/{tr['id']}/lot-release", body)
+        box = (r or {}).get('sealed_release') or {}
+        if box.get('release_pubkey') != pk or box.get('sale_ref') != ref.hex():
+            raise ValunError('bad_sealed_release', 'the answer is not sealed to your release key for this sale; nothing was settled')
+        info = seal_info(hid, ph, n['nft'], lot_pubkey(self._secret(), deal_id, 'seller'), pk, ref)
+        pre = open_sealed_release(sk, box, info)
+        if hashlib.sha256(pre).hexdigest() != ph:
+            raise ValunError('bad_sealed_release', "the sealed preimage is not the held sale's; nothing was settled")
+        box_sha = hashlib.sha256(bytes.fromhex(box['enc'] + box['ct'])).hexdigest()
+        remember(self.c, deal_id, released=True, hold_id=hid, release_pubkey=pk, sale_ref=ref.hex(), release_box_sha256=box_sha)
+        if lnd is not None:
+            lnd.settle(pre)
+            delivered, say = 'settled on your node', "Released and settled: your node settled the buyer's payment (the preimage went to your node only)."
+        else:
+            fd = os.open(preimage_file, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
+            try:
+                os.write(fd, pre.hex().encode('ascii'))
+            finally:
+                os.close(fd)
+            delivered, say = f'written to {preimage_file}', f'Released: the preimage is in {preimage_file} (mode 0600) for your node; it is not printed.'
+        if lnd is not None:
+            remember(self.c, deal_id, settled=True)
+        return {'deal_id': deal_id, 'state': r.get('state'), 'hold_id': hid, 'release_pubkey': pk, 'sale_ref': ref.hex(), 'suite': box.get('suite'),
+                'box_sha256': box_sha, 'delivered': delivered, 'say': [say]}
 
     # -- the buyer
     def quotes(self):
@@ -687,18 +863,30 @@ class LotSales:
                 'invoice_checked': {'amount_sat': inv['amount_sat'], 'payment_hash': inv['payment_hash'], 'payee_node': inv['payee_node'],
                                     'expires_at': inv['timestamp'] + inv['expiry_s']}, 'say': [pay]}
 
-    def complete(self, deal_id, preimage):
-        """Present the preimage (any party may): checked against the held sale's payment hash first."""
-        if not (isinstance(preimage, str) and re.fullmatch(r'[0-9a-f]{64}', preimage.strip().lower())):
-            raise ValunError('bad_arguments', 'the preimage is 64 hex characters')
-        pre = preimage.strip().lower()
+    def complete(self, deal_id, lnd=None, preimage_file=None):
+        """Present the preimage (any party may): read from your own node's succeeded payment for the held sale's payment
+        hash (`lnd`, an LndRest: the buyer), or from a file (`preimage_file`), never from a command line; never printed.
+        Checked against the payment hash first."""
+        if (lnd is None) == (preimage_file is None):
+            raise ValunError('bad_arguments', 'name where the preimage comes from: your node (--lnd-rest, --lnd-macaroon, --lnd-tlscert) or a '
+                                              'file (--preimage-file PATH)')
         d = self.deal(deal_id)
         lv = d.get('lot') or self.lot_view(deal_id)
         tr = self._transfer(lv)
         ph = ((tr or {}).get('condition') or {}).get('payment_hash')
-        if hashlib.sha256(bytes.fromhex(pre)).hexdigest() != ph:
+        if not ph:
+            raise ValunError('wrong_state', 'the sale is not held')
+        if lnd is not None:
+            raw = lnd.payment_preimage(ph)
+        else:
+            with open(preimage_file, 'r', encoding='ascii') as f:
+                text = f.read().strip().lower()
+            if not re.fullmatch(r'[0-9a-f]{64}', text):
+                raise ValunError('bad_arguments', '--preimage-file: the file holds no 64-hex-character preimage')
+            raw = bytes.fromhex(text)
+        if hashlib.sha256(raw).hexdigest() != ph:
             raise ValunError('bad_preimage', "this preimage is not the held sale's (its SHA-256 is not the payment hash); nothing was sent")
-        r = _lots_route(self.c, 'POST', f"/pilot/v1/transfers/{tr['id']}/lot-complete", {'preimage': pre})
+        r = _lots_route(self.c, 'POST', f"/pilot/v1/transfers/{tr['id']}/lot-complete", {'preimage': raw.hex()})
         remember(self.c, deal_id, completed=True)
         return {'deal_id': deal_id, 'state': r.get('state'), 'transfer_state': (r.get('transfer') or {}).get('state'), 'say': [
             f"The sale is {r.get('state')}." + (' The claim is yours: `valun lots` shows it.' if r.get('state') == 'completed' else '')]}

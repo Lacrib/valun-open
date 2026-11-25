@@ -24,6 +24,9 @@ ai = ["anthropic>=2.8,<3"]
 # Settlement on Ergo testnet: building a reserve of your own (`valun ergo reserve`, valun.ergo.build_reserve) uses
 # sigma-rust's ergo-lib (wheels for CPython 3.8-3.13). Redeeming a note needs nothing extra (signed natively).
 ergo = ["ergo-lib-python==0.28.0"]
+# Lot sales (a preview): a seller's release is sealed to its release key (TR-23f, RFC 9180 HPKE); opening it uses
+# pyca/cryptography's HPKE module (added in 47.0.0), pinned exactly.
+lots = ["cryptography==50.0.2"]
 
 [project.scripts]
 valun = "valun.cli:main"
