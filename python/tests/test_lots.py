@@ -5,6 +5,8 @@ import hashlib
 import io
 import json
 import os
+import runpy
+import sys
 import tempfile
 import unittest
 from unittest import mock
@@ -171,6 +173,16 @@ class SharedVectors(unittest.TestCase):
             self.assertEqual(vl.bolt11(i['invoice']), i['decoded'])
         for q in v['quotes']:
             self.assertEqual(vl.price_sat_of(q['terms']), q['price_sat'])
+
+    def test_the_shared_vectors_are_what_the_generator_makes_now(self):
+        """The whole file, `valun lots collect` included (fix inbox #229: its checks and refusals, the lot key's proof,
+        every request it sends): a change to what this client signs, sends or refuses fails here until the vectors are
+        generated again, and then the JS client's tests must still reproduce them."""
+        with mock.patch.object(sys, 'path', list(sys.path)):            # the generator puts python/src on it
+            generator = runpy.run_path(os.path.join(os.path.dirname(VECTORS_FILE), 'generate_lots_vectors.py'))
+            made = json.loads(json.dumps(generator['generate']()))
+        with open(VECTORS_FILE, encoding='utf-8') as f:
+            self.assertEqual(made, json.load(f), 'run: python js/test/fixtures/generate_lots_vectors.py')
 
 
 class Switch(unittest.TestCase):

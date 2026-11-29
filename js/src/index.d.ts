@@ -735,8 +735,18 @@ export class Client {
   reserves(): Promise<Record<string, unknown>>;
   /** Lock ergAmount nanoERG of this agent's own tERG in a Basis reserve (checked, signed here; sent only with broadcast). */
   createReserve(ergAmount: number, options?: {broadcast?: boolean; nodeUrl?: string}): Promise<ReserveResult>;
-  /** Redeem amount nanoERG of issuer's note against its reserve (checked, signed here; submitted only with broadcast). */
-  redeem(issuer: string, amount: number, options?: {broadcast?: boolean}): Promise<RedeemResult>;
+  /**
+   * Redeem amount nanoERG of issuer's note against its reserve (checked, signed here; submitted only with broadcast).
+   * recipientPubkey and secretHex, both or neither (lot sales): redeem what one of this profile's lot keys holds, paid to
+   * that key's own address and signed by it.
+   */
+  redeem(issuer: string, amount: number, options?: {broadcast?: boolean; recipientPubkey?: string | null; secretHex?: string | null}): Promise<RedeemResult>;
+  /**
+   * Lot sales (preview; throws lots_off unless state.lot_sales): redeem what this profile's lot key for the deal holds,
+   * to that key's own address (Python `valun lots collect`). amount: nanoERG, by default all that can be collected now.
+   * Without broadcast the redemption is checked and signed, not submitted.
+   */
+  collectLot(dealId: string, options?: {amount?: number | null; broadcast?: boolean}): Promise<LotCollectResult>;
 }
 
 export interface ReserveResult {
@@ -746,6 +756,10 @@ export interface ReserveResult {
 export interface RedeemResult {
   broadcast: boolean; tx_id: string | null; issuer: {id: string; handle: string; pubkey: string}; amount: number;
   reserve_box_id: string; address: string; explorer: string | null; signed?: Record<string, unknown>;
+}
+/** collectLot's answer: the redemption (never the signed transaction), the deal, the lot's role and a line to show. */
+export interface LotCollectResult extends Omit<RedeemResult, 'signed'> {
+  deal_id: string; role: 'seller' | 'buyer'; say: string[];
 }
 
 /** The consent roles a local consent policy signs by itself, as the capability header names them. */

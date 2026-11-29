@@ -16,7 +16,7 @@ import {sign, verifyHex, noteMessage, publicKey, generateSecret as defaultGenera
 import {bytesToHex, hexToBytes, utf8} from './bytes.js';
 import {SignatureError, ValunError} from './errors.js';
 import * as nv from './novation.js';
-import {CONSIDERATION, NETWORK, NETWORKS, PROTOCOL, UNIT, networkOf, reasonProblem, sha256Hex, statement, statements, termsHash} from './protocol.js';
+import {CONSIDERATION, NETWORK, NETWORKS, PROTOCOL, UNIT, amountText, networkOf, reasonProblem, sha256Hex, statement, statements, termsHash} from './protocol.js';
 import {get as pyGet, isDict, or, pyEq, repr, str, strip, truthy, cpSlice, cpLength} from './py.js';
 import {randomBytes as defaultRandomBytes} from './random.js';
 import * as records from './records.js';
@@ -883,6 +883,39 @@ function seg(id) {
   return encodeURIComponent(id);
 }
 
+// Fix inbox #123, the Python client's BOX_MOVED.
+const BOX_MOVED = "a box this redemption spends is spent already: the reserve's or the tracker's box moved since the server "
+  + 'built it (the tracker posts a new box every few minutes). Nothing was spent: build the redemption again in '
+  + "about 3 minutes (`valun ergo chain` shows the tracker's anchoring)";
+
+/**
+ * The boxes a built redemption spends, as the Ergo node reports them, in input order (the Python client's
+ * redemption_input_boxes). One the node no longer has unspent (404) moved between the server's build and this read:
+ * reserve_busy with how long to wait, not the node's raw 404.
+ */
+async function redemptionInputBoxes(node, built) {
+  try {
+    return await Promise.all((built?.unsigned_tx?.inputs || []).map(i => node.box(i?.boxId)));
+  } catch (e) {
+    if (isValunError(e) && e.code === 'node_error' && e.status === 404) {
+      throw new ValunError('reserve_busy', BOX_MOVED, 409, {retry_after_ms: 180_000, cause: 'box_moved'});
+    }
+    throw e;
+  }
+}
+
+/** The public key (hex) of a secret (hex), or null for anything that is not a secret key. */
+function publicKeyOf(secretHex) {
+  try { return bytesToHex(publicKey(hexToBytes(secretHex))); } catch { return null; }
+}
+
+/** state.lots[dealId] updated with `kv` and when (the Python client's lots.remember). */
+function rememberLot(state, dealId, kv, now) {
+  const all = isDict(state[lots.STATE_KEY]) ? state[lots.STATE_KEY] : {};
+  all[dealId] = {...(isDict(all[dealId]) ? all[dealId] : {}), ...kv, updated_at: now};
+  state[lots.STATE_KEY] = all;
+}
+
 /** A price as it is signed: a whole number of at least 1, or a string of its decimal digits; never truncated (bad_price). */
 function toPrice(price, unit = 'PC') {
   const n = typeof price === 'string' && /^[0-9]+$/.test(price) ? Number(price) : price;
@@ -1406,10 +1439,27 @@ export class Client {
     const s = this.#secretBytes();
     try { return lots.lotPubkey(s, dealId, role); } finally { s.fill(0); }
   }
+  /** A lot route: a server without lot sales answers it as an unknown route, which is lots_unavailable (Python _lots_route). */
+  async #lotsRoute(method, path, body = undefined) {
+    try {
+      return await this.request(method, path, body);
+    } catch (e) {
+      if (isValunError(e) && e.status === 404 && e.code === 'not_found' && e.message.trim().toLowerCase() === 'not found') {
+        throw new ValunError('lots_unavailable', 'this Valun server does not offer lot sales (its operator has not turned them on, '
+          + 'or its tracker serves no held transfers)');
+      }
+      throw e;
+    }
+  }
   /** GET /deals/{id}/lot: the lot sale, its lot edges' notes (owned, collectable now) and the issuer's reserve capacity. */
   lotView(dealId) {
     this.#lotsOn();
-    return this.request('GET', `/pilot/v1/deals/${seg(dealId)}/lot`);
+    return this.#lotsRoute('GET', `/pilot/v1/deals/${seg(dealId)}/lot`);
+  }
+  /** The lots the deal list shows to be this profile's: lots.recover over GET /deals, against this profile's own keys. */
+  async #findLots() {
+    return lots.recover(await this.deals(), {participantId: this.state.participant_id, registeredKey: this.pubkey,
+      lotPubkeyOf: (d, role) => this.lotPubkey(d, role)});
   }
   /**
    * This profile's lots found in its Valun deal list (lots.recover: each binding checked against the key this profile
@@ -1417,8 +1467,7 @@ export class Client {
    */
   async recoverLots() {
     this.#lotsOn();
-    const r = lots.recover(await this.deals(), {participantId: this.state.participant_id, registeredKey: this.pubkey,
-      lotPubkeyOf: (d, role) => this.lotPubkey(d, role)});
+    const r = await this.#findLots();
     const have = isDict(this.state[lots.STATE_KEY]) ? this.state[lots.STATE_KEY] : {};
     const recovered = Object.keys(r.found).filter(d => !have[d]?.lot_pubkey);
     if (recovered.length) {
@@ -3576,32 +3625,99 @@ export class Client {
   /**
    * Redeem `amount` nanoERG of the note `issuer` (a participant id or handle) issued to this agent, against the issuer's
    * reserve: the tracker builds the transaction and pays its fee (POST /redemption/build), this client checks it against
-   * the boxes as the Ergo node reports them (ergo.checkRedemption: the issuer's reserve, nothing of this agent's own
-   * spent, exactly `amount` paid to this agent's address), adds its own proof for the reserve input (ergo.signRedemption:
-   * no ergo-lib needed), and with `broadcast` submits it (POST /redemption/submit). Without `broadcast` nothing is
-   * submitted (and the tracker's build lapses).
+   * the boxes as the Ergo node reports them (ergo.checkRedemption: the issuer's reserve, no input at the receiving key's
+   * address, exactly `amount` paid to that address), adds its own proof for the reserve input (ergo.signRedemption: no
+   * ergo-lib needed), and with `broadcast` submits it (POST /redemption/submit). Without `broadcast` nothing is
+   * submitted (and the tracker's build lapses). An input box the node no longer has is reserve_busy (build again).
+   *
+   * `recipientPubkey` and `secretHex` (fix inbox #226/#229, lot sales): one of this profile's lot keys and its secret, to
+   * redeem what that key holds; the tracker pays it to that key's own address, and the lot key signs. Both or neither;
+   * the secret must be the key's. collectLot() derives both for a deal's lot.
    * Resolves to {broadcast, tx_id, issuer, amount, reserve_box_id, address, explorer, signed?}.
    */
-  async redeem(issuer, amount, {broadcast = false} = {}) {
+  async redeem(issuer, amount, {broadcast = false, recipientPubkey = null, secretHex = null} = {}) {
     this.#onTestnet();
+    if ((recipientPubkey === null) !== (secretHex === null)) {
+      throw new ValunError('invalid_field', 'recipientPubkey and secretHex go together (a lot key and its secret)');
+    }
+    if (recipientPubkey !== null && publicKeyOf(secretHex) !== recipientPubkey) {
+      throw new ValunError('invalid_field', 'secretHex is not the secret of recipientPubkey');
+    }
+    const receiver = recipientPubkey ?? this.pubkey;
     if (typeof issuer !== 'string' || !issuer) throw new ValunError('invalid_field', 'issuer: the participant id or handle of the agent whose note you hold');
     if (!Number.isSafeInteger(amount) || amount < 1) throw new ValunError('invalid_field', 'amount: whole nanoERG to redeem');
     const chain = await this.chain();
     const node = this.#ergoNode(chain, undefined);
     await node.assertTestnet();
     const reserveTree = chain.reserve_contract ? ergo.addressToTree(chain.reserve_contract) : null;
-    const built = await this.request('POST', '/pilot/v1/redemption/build', {issuer, amount});
+    const built = await this.request('POST', '/pilot/v1/redemption/build',
+      {issuer, amount, ...(recipientPubkey ? {recipient_pubkey: recipientPubkey} : {})});
     const issuerPubkey = built?.issuer?.pubkey;
     if (typeof issuerPubkey !== 'string') throw new ValunError('bad_redemption', 'the server named no issuer key');
     // The boxes it spends, as the Ergo node reports them (not the tracker's copies).
-    const inputBoxes = await Promise.all((built?.unsigned_tx?.inputs || []).map(i => node.box(i.boxId)));
-    const checked = ergo.checkRedemption(built, {issuerPubkey, recipientPubkey: this.pubkey, amount, trackerNftId: chain.tracker_nft_id, reserveTree, inputBoxes});
-    const signed = ergo.signRedemption(built, bytesToHex(this.#secretBytes()));
+    const inputBoxes = await redemptionInputBoxes(node, built);
+    const checked = ergo.checkRedemption(built, {issuerPubkey, recipientPubkey: receiver, amount, trackerNftId: chain.tracker_nft_id, reserveTree, inputBoxes});
+    const signed = ergo.signRedemption(built, secretHex ?? bytesToHex(this.#secretBytes()));
     const out = {broadcast: !!broadcast, tx_id: signed.id ?? null, issuer: built.issuer, amount, reserve_box_id: checked.reserve_box_id,
-      address: ergo.p2pkAddress(this.pubkey), explorer: chain.explorer && signed.id ? `${chain.explorer}/en/transactions/${signed.id}` : null};
+      address: ergo.p2pkAddress(receiver), explorer: chain.explorer && signed.id ? `${chain.explorer}/en/transactions/${signed.id}` : null};
     if (!broadcast) return {...out, signed};
     const sub = await this.request('POST', '/pilot/v1/redemption/submit', {signed_tx: signed, unsigned_tx: built.unsigned_tx});
     return {...out, tx_id: sub?.tx_id ?? out.tx_id, explorer: sub?.explorer ?? out.explorer};
+  }
+
+  /**
+   * Redeem on Ergo what this profile's lot key for the deal holds (the Python client's `valun lots collect`, fix inbox
+   * #226/#229; a lot-sales preview: state.lot_sales). The lot comes from this profile's records (state.lots), else from
+   * the deal list (each binding checked against this profile's keys, as recoverLots), and is then saved. Before anything
+   * is built: the record's key is the one this profile derives, and the lot view's issuer is a participant under its
+   * registered key. `amount` is by default all the lot view says can be collected now (collectable_amount); while it is
+   * nothing, as when the chain does not commit the current total, that is nothing_collectable, with why. Then redeem()
+   * with the lot key: built for it, checked, signed by it, paid to its own P2PK address, which only this profile's secret
+   * can spend. Without `broadcast` nothing is submitted.
+   * Resolves to {broadcast, tx_id, issuer, amount, reserve_box_id, address, explorer, deal_id, role, say}.
+   */
+  async collectLot(dealId, {amount = null, broadcast = false} = {}) {
+    this.#lotsOn();
+    seg(dealId);
+    let rec = this.state[lots.STATE_KEY]?.[dealId];
+    if (!rec?.lot_pubkey) {
+      const {found, refused} = await this.#findLots();
+      if (!Object.hasOwn(found, dealId)) {
+        const why = refused.find(x => x.deal_id === dealId)?.why ?? 'no lot key of yours is bound to this deal';
+        throw new ValunError('not_a_lot', `nothing to collect for deal ${dealId}: ${why}`);
+      }
+      rec = found[dealId];
+      await this.#update(state => rememberLot(state, dealId, found[dealId], this.#now()));
+    }
+    const role = rec.role;
+    const pk = this.lotPubkey(dealId, role);
+    if (pk !== rec.lot_pubkey) throw new ValunError('bad_template', 'the lot record names another key than this profile derives; nothing was signed');
+    const view = await this.lotView(dealId);
+    const issuer = view?.issuer || {};
+    if (!issuer.id || await this.#registeredKey(issuer.id) !== issuer.pubkey) {
+      throw new ValunError('bad_template', "the lot view's issuer is not a participant under its registered key; nothing was signed");
+    }
+    const note = view.notes?.[role === 'buyer' ? 'buyer_lot' : 'seller_lot'] || {};
+    const can = note.exists ? Math.trunc(Number(note.collectable_amount || 0)) : 0;
+    if (amount !== null && (!Number.isSafeInteger(amount) || amount < 1)) throw new ValunError('invalid_field', 'amount: whole nanoERG to collect');
+    if (!(can >= 1)) {
+      throw new ValunError('nothing_collectable', 'nothing can be collected on this lot key now: '
+        + (note.collect_blocked_words || 'it holds nothing that is owed'));
+    }
+    if (amount !== null && amount > can) throw new ValunError('insufficient_claim', `at most ${can} can be collected on this lot key now`);
+    const want = amount ?? can;
+    const secret = this.#secretBytes();
+    let lotSecretHex;
+    try { lotSecretHex = bytesToHex(lots.lotSecret(secret, dealId, role)); } finally { secret.fill(0); }
+    const r = await this.redeem(issuer.id, want, {broadcast, recipientPubkey: pk, secretHex: lotSecretHex});
+    // After the submit was answered: a record that cannot be written now never hides the transaction from the caller.
+    if (broadcast) await this.#settle(state => rememberLot(state, dealId, {collect_tx: r.tx_id, collected_amount: want}, this.#now()));
+    const {signed, ...out} = r;
+    const say = broadcast
+      ? `Collected ${amountText(want, this.unit)} of ${issuer.handle || issuer.id}'s note on your ${role} lot key: paid to ${r.address} `
+        + `(your lot key's own address), transaction ${r.tx_id}.`
+      : `Checked and signed a redemption of ${amountText(want, this.unit)} to ${r.address}, NOT submitted: pass {broadcast: true} to submit it.`;
+    return {...out, deal_id: dealId, role, say: [say]};
   }
 
   /**
