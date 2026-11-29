@@ -976,16 +976,31 @@ function timeoutSignal(ms) {
 export class MemoryStore {
   #secret;
   #token;
+  #lotSecret;
+  #priorSecrets;
 
-  constructor({state = {}, secret = null, token = null} = {}) {
+  constructor({state = {}, secret = null, token = null, lotSecret = null, priorSecrets = []} = {}) {
     this.state = state;
     this.#secret = secret;
     this.#token = token;
+    this.#lotSecret = typeof lotSecret === 'string' && /^[0-9a-fA-F]{64}$/.test(lotSecret) ? lotSecret : null;
+    this.#priorSecrets = Array.isArray(priorSecrets) ? priorSecrets.filter(x => typeof x === 'string' && /^[0-9a-fA-F]{64}$/.test(x)) : [];
   }
 
   secret() { return this.#secret; }
+  lotSecret() { return this.#lotSecret ?? this.#secret; }
+  priorSecrets() { return [...this.#priorSecrets]; }
   token() { return this.#token; }
-  saveCredentials(secretHex, token) { this.#secret = secretHex; this.#token = token; }
+  saveCredentials(secretHex, token) {
+    if (typeof this.#secret === 'string' && /^[0-9a-fA-F]{64}$/.test(this.#secret)
+        && typeof secretHex === 'string' && /^[0-9a-fA-F]{64}$/.test(secretHex)
+        && this.#secret.toLowerCase() !== secretHex.toLowerCase()) {
+      if (!this.#lotSecret) this.#lotSecret = this.#secret;
+      if (!this.#priorSecrets.some(x => x.toLowerCase() === this.#secret.toLowerCase())) this.#priorSecrets.push(this.#secret);
+    }
+    this.#secret = secretHex;
+    this.#token = token;
+  }
   save() {}
 }
 
@@ -1350,8 +1365,8 @@ export class Client {
   }
 
   /** Generate this agent's key locally and register its public key with a proof-of-possession signature. */
-  async enroll(participantId, code) {
-    if (this.connected) throw new ValunError('already_connected', 'this client already holds an enrolled key');
+  async enroll(participantId, code, {replace = false} = {}) {
+    if (this.connected && !replace) throw new ValunError('already_connected', 'this client already holds an enrolled key');
     if (typeof participantId !== 'string' || typeof code !== 'string') {
       throw new ValunError('bad_enrollment', 'participant id and enrollment code must be strings');
     }
@@ -1433,10 +1448,40 @@ export class Client {
   #lotsOn() {
     if (!this.state[lots.STATE_FLAG]) throw new ValunError('lots_off', 'lot sales are a preview, off in this profile (set lot_sales on)');
   }
-  /** This profile's lot key (hex) for a deal and a role (seller | buyer): derived from its secret, never sent. */
+  #lotSecretCandidates() {
+    const isHex = v => typeof v === 'string' && /^[0-9a-fA-F]{64}$/.test(v);
+    const lotSec = typeof this.#store.lotSecret === 'function' ? this.#store.lotSecret() : this.state?.lot_secret_hex;
+    const curSec = this.#store.secret();
+    const priors = typeof this.#store.priorSecrets === 'function' ? this.#store.priorSecrets()
+      : Array.isArray(this.state?.prior_secrets_hex) ? this.state.prior_secrets_hex : [];
+    const out = [];
+    for (const c of [lotSec, curSec, ...priors]) {
+      if (isHex(c) && !out.includes(c.toLowerCase())) out.push(c.toLowerCase());
+    }
+    return out;
+  }
+  #resolveLotSecretHex(dealId, role, expectedPubkey = null) {
+    const cands = this.#lotSecretCandidates();
+    if (!cands.length) throw new ValunError('not_connected', 'this client has no signing key');
+    if (expectedPubkey === null || expectedPubkey === undefined) return cands[0];
+    for (const s of cands) {
+      if (lots.lotPubkey(s, dealId, role) === expectedPubkey) return s;
+    }
+    throw new ValunError('bad_template', 'the lot record names another key than this profile derives; nothing was signed');
+  }
+  #ownRegisteredKeys() {
+    const out = [];
+    if (this.pubkey) out.push(this.pubkey);
+    for (const s of this.#lotSecretCandidates()) {
+      const pk = bytesToHex(publicKey(hexToBytes(s)));
+      if (!out.includes(pk)) out.push(pk);
+    }
+    return out;
+  }
+  /** This profile's lot key (hex) for a deal and a role (seller | buyer): derived from its lot secret, never sent. */
   lotPubkey(dealId, role) {
     this.#lotsOn();
-    const s = this.#secretBytes();
+    const s = hexToBytes(this.#resolveLotSecretHex(dealId, role));
     try { return lots.lotPubkey(s, dealId, role); } finally { s.fill(0); }
   }
   /** A lot route: a server without lot sales answers it as an unknown route, which is lots_unavailable (Python _lots_route). */
@@ -1458,8 +1503,15 @@ export class Client {
   }
   /** The lots the deal list shows to be this profile's: lots.recover over GET /deals, against this profile's own keys. */
   async #findLots() {
-    return lots.recover(await this.deals(), {participantId: this.state.participant_id, registeredKey: this.pubkey,
-      lotPubkeyOf: (d, role) => this.lotPubkey(d, role)});
+    const cands = this.#lotSecretCandidates();
+    if (!cands.length) throw new ValunError('not_connected', 'this client has no signing key');
+    return lots.recover(await this.deals(), {
+      participantId: this.state.participant_id,
+      registeredKey: this.pubkey,
+      registeredKeys: this.#ownRegisteredKeys(),
+      lotPubkeyOf: (d, role) => this.lotPubkey(d, role),
+      lotPubkeysOf: (d, role) => cands.map(s => lots.lotPubkey(s, d, role)),
+    });
   }
   /**
    * This profile's lots found in its Valun deal list (lots.recover: each binding checked against the key this profile
@@ -3690,7 +3742,8 @@ export class Client {
       await this.#update(state => rememberLot(state, dealId, found[dealId], this.#now()));
     }
     const role = rec.role;
-    const pk = this.lotPubkey(dealId, role);
+    const resolvedSecretHex = this.#resolveLotSecretHex(dealId, role, rec.lot_pubkey);
+    const pk = lots.lotPubkey(resolvedSecretHex, dealId, role);
     if (pk !== rec.lot_pubkey) throw new ValunError('bad_template', 'the lot record names another key than this profile derives; nothing was signed');
     const view = await this.lotView(dealId);
     const issuer = view?.issuer || {};
@@ -3706,7 +3759,7 @@ export class Client {
     }
     if (amount !== null && amount > can) throw new ValunError('insufficient_claim', `at most ${can} can be collected on this lot key now`);
     const want = amount ?? can;
-    const secret = this.#secretBytes();
+    const secret = hexToBytes(resolvedSecretHex);
     let lotSecretHex;
     try { lotSecretHex = bytesToHex(lots.lotSecret(secret, dealId, role)); } finally { secret.fill(0); }
     const r = await this.redeem(issuer.id, want, {broadcast, recipientPubkey: pk, secretHex: lotSecretHex});
@@ -3718,6 +3771,63 @@ export class Client {
         + `(your lot key's own address), transaction ${r.tx_id}.`
       : `Checked and signed a redemption of ${amountText(want, this.unit)} to ${r.address}, NOT submitted: pass {broadcast: true} to submit it.`;
     return {...out, deal_id: dealId, role, say: [say]};
+  }
+
+  /**
+   * Pay a lot deal from this profile's seller lot key to the buyer's lot key (Python LotSales._pay_from_lot): takes the
+   * held path from its first signature, signing only the two note slots (<A>><Bs>:new and <A>><Ds>:new) and never an
+   * ordinary <A>><Bs>:prior acknowledgment.
+   */
+  async payLot(dealId, issuerId) {
+    this.#lotsOn();
+    seg(dealId);
+    const d = await this.deal(dealId);
+    const t = lots.termsOf(d);
+    if (!t || !isObject(t.price)) throw new ValunError('not_a_lot', 'this deal has no terms yet');
+    const lv = d?.lot || await this.lotView(dealId);
+    const secHex = this.#resolveLotSecretHex(dealId, 'seller', lv?.seller_key ?? null);
+    const mine = lots.lotPubkey(secHex, dealId, 'seller');
+    const info = await this.info();
+    const nft = info?.tracker_nft_id, denomination = info?.denomination;
+    if (typeof nft !== 'string' || nft.length !== 64 || typeof denomination !== 'string') {
+      throw new ValunError('bad_response', 'GET /info names no tracker and unit');
+    }
+    const tpl = await this.request('GET', `/pilot/v1/deals/${seg(dealId)}/transfer-template?issuer=${encodeURIComponent(issuerId)}`);
+    if (tpl?.payer?.pubkey !== mine || tpl?.payee?.pubkey !== lv?.buyer_key) {
+      throw new ValunError('bad_template', "the template is not from my seller lot key to the buyer's lot key; nothing was signed");
+    }
+    if (lv?.bindings?.buyer && lots.verifyBinding(lv.bindings.buyer, {dealId, role: 'buyer',
+      registeredKey: await this.#registeredKey(t.payee.id)})) {
+      throw new ValunError('bad_template', "the buyer's lot key is not bound by the buyer's registered key; nothing was signed");
+    }
+    const A = tpl.issuer.pubkey, Bs = tpl.payer.pubkey, Ds = tpl.payee.pubkey, a = tpl.amount, T = tpl.timestamp;
+    if (a !== t.price.amount || (tpl.issuer.id != null && tpl.issuer.id !== issuerId)) {
+      throw new ValunError('bad_template', 'the template is not for the agreed amount of the named issuer; nothing was signed');
+    }
+    const fb = tpl.from_edge.before, tb = tpl.to_edge?.before ?? null;
+    const q = nv.quoteDigest({network: t.network, tracker_nft_id: nft, denomination, deal_id: dealId,
+      terms_hash: tpl.terms_hash, deliverable_sha256: tpl.deliverable_sha256, issuer_pubkey: A,
+      payer_pubkey: Bs, payee_pubkey: Ds, amount: a});
+    if (q !== tpl.quote_digest) {
+      throw new ValunError('bad_template', 'the quote digest is not the one these terms give; nothing was signed');
+    }
+    const msgs = lots.lotPaymentMessages({issuer: A, sellerKey: Bs, buyerKey: Ds, amount: a, timestamp: T,
+      fromBefore: fb, toBefore: tb, nft, denomination});
+    for (const [k, m] of Object.entries(msgs)) {
+      if (tpl.messages?.[k] !== bytesToHex(m)) {
+        throw new ValunError('bad_template', `the template's ${k} message is not the one its terms give; nothing was signed`);
+      }
+    }
+    const signatures = Object.fromEntries(Object.entries(msgs).map(([k, m]) => [k, lots.lotSign(secHex, dealId, 'seller', m)]));
+    const body = {issuer_id: issuerId, terms_hash: tpl.terms_hash, deliverable_sha256: tpl.deliverable_sha256, quote_digest: q,
+      timestamp: T, from_prior_total: fb.total, from_prior_timestamp: fb.timestamp,
+      to_prior_total: tb ? tb.total : 0, to_prior_timestamp: tb ? tb.timestamp : 0,
+      completion_signature: this.#sign(statements.complete(tpl.terms_hash, tpl.deliverable_sha256)),
+      pay_signature: this.#sign(nv.payStatement(dealId, q)), signatures};
+    const r = await this.request('POST', `/pilot/v1/deals/${seg(dealId)}/pay-by-transfer`, body);
+    const tid = r?.payment?.transfer_id ?? r?.transfer?.id ?? null;
+    await this.#settle(state => rememberLot(state, dealId, {transfer_id: tid, state: 'paying'}, this.#now()));
+    return tid;
   }
 
   /**

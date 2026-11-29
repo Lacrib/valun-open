@@ -18,12 +18,12 @@ stalled sale locks only the part sold, never B's other notes from A nor D's othe
   list       every lot of this profile: the issuer, the owner, who paid whom, the amount owned, what can be collected
              now and the issuer's reserve capacity as reported (unverified)
 
-A lot key is SHA-256("basis/lot-key/1" || profile secret || deal id || 0x00 || role) mod n: this profile's own, never
+A lot key is SHA-256("basis/lot-key/1" || lot secret || deal id || 0x00 || role) mod n: this profile's own, never
 sent anywhere, derived again whenever it is needed. Its binding to the deal (binding_text, signed by the registered key
 and by the lot key) is kept by Valun with the deal; the profile keeps its lot records in state['lots'], and when they are
 lost (a profile copied before the sale, say) `list` recovers them from the deal list, checking each binding against the
-keys this profile derives and its registered key. A lot key derives from the profile secret: a profile that enrolls a new
-key derives other lot keys, so a lot must be collected (or sold on) before its key is replaced.
+keys this profile derives and its registered keys. When an agent key rotates, the profile preserves its original
+lot_secret_hex (and prior_secrets_hex) so open lots and recovery from the deal list survive key rotation.
 
 Every message is rebuilt here from the terms before it is signed (R1): the server's copy must be byte for byte the one
 these terms give, or nothing is signed.
@@ -354,24 +354,79 @@ def remember(c, deal_id, **kv):
     c.store.update(fn)
 
 
+_SECRET_HEX_RE = re.compile(r'^[0-9a-fA-F]{64}$')
+
+
+def _valid_secret_hex(v):
+    return isinstance(v, str) and bool(_SECRET_HEX_RE.fullmatch(v))
+
+
+def store_lot_secrets(store) -> list:
+    """Candidate lot derivation secrets for `store`, in priority order: [lot_secret_hex, current_secret_hex, *prior_secrets_hex]."""
+    state = getattr(store, 'state', None)
+    state = state if isinstance(state, dict) else {}
+    lot_sec = store.lot_secret() if callable(getattr(store, 'lot_secret', None)) else state.get('lot_secret_hex')
+    cur_sec = store.secret() if callable(getattr(store, 'secret', None)) else state.get('secret')
+    priors = store.prior_secrets() if callable(getattr(store, 'prior_secrets', None)) else state.get('prior_secrets_hex')
+    out = []
+    for cand in [lot_sec, cur_sec] + (list(priors) if isinstance(priors, (list, tuple)) else []):
+        if _valid_secret_hex(cand) and cand.lower() not in out:
+            out.append(cand.lower())
+    return out
+
+
+def primary_lot_secret(store):
+    """The secret new lots derive from: lot_secret_hex when pinned across rotations, else the current profile secret."""
+    cands = store_lot_secrets(store)
+    return cands[0] if cands else (store.secret() if callable(getattr(store, 'secret', None)) else None)
+
+
+def resolve_lot_secret(store, deal_id, role, expected_pubkey=None):
+    """The secret in `store` that derives `expected_pubkey` (when given), else primary_lot_secret(store)."""
+    cands = store_lot_secrets(store)
+    if expected_pubkey is None:
+        return primary_lot_secret(store)
+    for s in cands:
+        if lot_pubkey(s, deal_id, role) == expected_pubkey:
+            return s
+    raise ValunError('bad_template', 'the lot record names another key than this profile derives; nothing was signed')
+
+
+def store_registered_keys(c) -> list:
+    """This profile's current and prior registered public keys, for checking its own bindings across key rotations."""
+    out = []
+    cur = getattr(c, 'pubkey', None)
+    if isinstance(cur, str) and cur:
+        out.append(cur)
+    for s in store_lot_secrets(getattr(c, 'store', None)):
+        pk = vb.public_key(bytes.fromhex(s)).hex()
+        if pk not in out:
+            out.append(pk)
+    return out
+
+
 def verify_binding(c, deal_id, role, b, registered_key=None):
-    """None when binding b (a deal view's lot.bindings[role]) binds this profile's own lot key for the deal and role: the
-    key this profile's secret derives, signed by its registered key (or registered_key: another participant's, for an
-    issuer checking the parties) and by that lot key. Otherwise why not. With registered_key, b's key is not derived here
-    (it is another participant's): its two signatures are checked."""
+    """None when binding b (a deal view's lot.bindings[role]) binds this profile's own lot key for the deal and role: a
+    key this profile's lot secrets derive, signed by its registered key (current or prior, or registered_key: another
+    participant's, for an issuer checking the parties) and by that lot key. Otherwise why not."""
     if not isinstance(b, dict) or not isinstance(b.get('pubkey'), str):
         return 'no binding'
     pk = b['pubkey']
     if registered_key is None:
-        mine = lot_pubkey(c.store.secret(), deal_id, role)
-        if pk != mine:
+        cands = store_lot_secrets(c.store)
+        if not cands:
+            raise ValunError('not_connected', 'this profile has no signing key')
+        if not any(lot_pubkey(s, deal_id, role) == pk for s in cands):
             return "the bound key is not the one this profile derives for this deal and role"
-        registered_key = c.pubkey
+        reg_keys = store_registered_keys(c)
+    else:
+        reg_keys = [registered_key]
     text = binding_text(deal_id, role, pk)
     if b.get('text') not in (None, text):
         return 'the binding is not over the text this deal, role and key give'
     try:
-        if not vb.verify(bytes.fromhex(b.get('signature') or ''), text.encode('utf-8'), bytes.fromhex(registered_key)):
+        sig_bytes = bytes.fromhex(b.get('signature') or '')
+        if not any(vb.verify(sig_bytes, text.encode('utf-8'), bytes.fromhex(rk)) for rk in reg_keys):
             return 'the binding is not signed by the registered key'
         if not vb.verify(bytes.fromhex(b.get('lot_signature') or ''), text.encode('utf-8'), bytes.fromhex(pk)):
             return 'the binding is not signed by the lot key'
@@ -430,6 +485,15 @@ def _PA(A, R, prior_total, prior_ts, ts, n):
                                 n['denomination'])
 
 
+def lot_payment_messages(issuer, seller_key, buyer_key, amount, timestamp, from_before, to_before, nft, denomination):
+    """The two note slots of a lot payment (<A>><Bs>:new and <A>><Ds>:new): a lot payment takes the held path from its
+    first signature and never signs an ordinary <A>><Bs>:prior acknowledgment."""
+    n = {'nft': nft, 'denomination': denomination}
+    fe, te = f'{issuer}>{seller_key}', f'{issuer}>{buyer_key}'
+    return {f'{fe}:new': _M(issuer, seller_key, from_before['total'] - amount, timestamp, n),
+            f'{te}:new': _M(issuer, buyer_key, (to_before['total'] if to_before else 0) + amount, timestamp, n)}
+
+
 def _lots_route(c, method, path, body=None):
     try:
         return c.request(method, path, body)
@@ -451,8 +515,10 @@ class LotSales:
     def me(self):
         return self.c.store.state.get('participant_id')
 
-    def _secret(self):
-        return self.c.store.secret()
+    def _secret(self, deal_id=None, role=None, expected_pubkey=None):
+        if deal_id is not None and role is not None:
+            return resolve_lot_secret(self.c.store, deal_id, role, expected_pubkey)
+        return primary_lot_secret(self.c.store)
 
     def deal(self, deal_id):
         return self.c.deal(deal_id)
@@ -487,10 +553,11 @@ class LotSales:
         return pk
 
     def _bind(self, deal_id, role, issuer_id):
-        pk = lot_pubkey(self._secret(), deal_id, role)
+        sec = self._secret(deal_id, role)
+        pk = lot_pubkey(sec, deal_id, role)
         text = binding_text(deal_id, role, pk)
         _lots_route(self.c, 'POST', f'/pilot/v1/deals/{deal_id}/lot-key',
-                    {'role': role, 'pubkey': pk, 'signature': self.c._sign(text), 'lot_signature': lot_sign(self._secret(), deal_id, role, text.encode('utf-8'))})
+                    {'role': role, 'pubkey': pk, 'signature': self.c._sign(text), 'lot_signature': lot_sign(sec, deal_id, role, text.encode('utf-8'))})
         remember(self.c, deal_id, role=role, lot_pubkey=pk, issuer_id=issuer_id, bound_at=int(time.time() * 1000), source='profile')
         return pk
 
@@ -521,13 +588,14 @@ class LotSales:
         bad = [k for k, v in exp.items() if (sp.get('messages') or {}).get(k) != v.hex()]
         if bad:
             raise ValunError('bad_template', f"the split's messages are not the ones its terms give: {', '.join(bad)}; nothing was signed")
-        mine = lot_pubkey(self._secret(), deal_id, 'seller')
+        sec = self._secret(deal_id, 'seller', lv.get('seller_key'))
+        mine = lot_pubkey(sec, deal_id, 'seller')
         if sp['from'] != self.c.pubkey or sp['to'] != mine or a != terms_of(d)['price']['amount'] or not (X >= a):
             raise ValunError('bad_template', 'the split is not the amount sold, from my registered key to my seller lot key; nothing was signed')
         slots = ('from_recipient_prior', 'from_recipient', 'from_recipient_to', 'to_recipient_prior', 'to_recipient')
         if sp['state'] == 'collecting' and not all(s in (sp.get('signed') or []) for s in slots):
             sigs = {k: self.c._sign_message(exp[k]) for k in slots[:3]}
-            sigs.update({k: lot_sign(self._secret(), deal_id, 'seller', exp[k]) for k in slots[3:]})
+            sigs.update({k: lot_sign(sec, deal_id, 'seller', exp[k]) for k in slots[3:]})
             lv = _lots_route(self.c, 'POST', f'/pilot/v1/deals/{deal_id}/lot-split/signatures', {'signatures': sigs})
         return lv
 
@@ -539,11 +607,12 @@ class LotSales:
                 'from_recipient_to': _M(A, Bs, a, T, n), 'to_recipient_prior': _PA(A, Bs, 0, 0, T, n), 'to_recipient': _M(A, Bs, a, T, n)}
 
     def _pay_from_lot(self, deal_id, d, lv, issuer_id, n):
-        """Accept the buyer's delivery and pay the deal from the seller lot key to the buyer lot key (the ordinary
-        pay-by-transfer route, its three slots signed by the lot key; the completion and pay statements by the registered
-        key, which signs the deal's statements)."""
+        """Accept the buyer's delivery and pay the deal from the seller lot key to the buyer lot key. Takes the held path
+        from its first signature: the seller lot key signs only the two note slots (<A>><Bs>:new and <A>><Ds>:new), never
+        an ordinary <A>><Bs>:prior acknowledgment; the completion and pay statements are signed by the registered key."""
         t = terms_of(d)
-        mine = lot_pubkey(self._secret(), deal_id, 'seller')
+        sec = self._secret(deal_id, 'seller', lv.get('seller_key'))
+        mine = lot_pubkey(sec, deal_id, 'seller')
         tpl = self.c.request('GET', f'/pilot/v1/deals/{deal_id}/transfer-template?issuer={issuer_id}')
         if tpl['payer']['pubkey'] != mine or tpl['payee']['pubkey'] != lv.get('buyer_key'):
             raise ValunError('bad_template', "the template is not from my seller lot key to the buyer's lot key; nothing was signed")
@@ -559,9 +628,7 @@ class LotSales:
                              'payer_pubkey': Bs, 'payee_pubkey': Ds, 'amount': a})
         if q != tpl['quote_digest']:
             raise ValunError('bad_template', 'the quote digest is not the one these terms give; nothing was signed')
-        fe, te = f'{A}>{Bs}', f'{A}>{Ds}'
-        msgs = {f'{fe}:prior': _PA(A, Bs, fb['total'], fb['timestamp'], T, n), f'{fe}:new': _M(A, Bs, fb['total'] - a, T, n),
-                f'{te}:new': _M(A, Ds, (tb['total'] if tb else 0) + a, T, n)}
+        msgs = lot_payment_messages(A, Bs, Ds, a, T, fb, tb, n['nft'], n['denomination'])
         for k, m in msgs.items():
             if (tpl.get('messages') or {}).get(k) != m.hex():
                 raise ValunError('bad_template', f"the template's {k} message is not the one its terms give; nothing was signed")
@@ -570,7 +637,7 @@ class LotSales:
                 'to_prior_total': tb['total'] if tb else 0, 'to_prior_timestamp': tb['timestamp'] if tb else 0,
                 'completion_signature': self.c._sign(statement('complete', tpl['terms_hash'], tpl['deliverable_sha256'])),
                 'pay_signature': self.c._sign(nv.pay_statement(deal_id, q)),
-                'signatures': {k: lot_sign(self._secret(), deal_id, 'seller', m) for k, m in msgs.items()}}
+                'signatures': {k: lot_sign(sec, deal_id, 'seller', m) for k, m in msgs.items()}}
         r = self.c.request('POST', f'/pilot/v1/deals/{deal_id}/pay-by-transfer', body)
         tid = ((r or {}).get('payment') or {}).get('transfer_id') or ((r or {}).get('transfer') or {}).get('id')
         remember(self.c, deal_id, transfer_id=tid, state='paying')
@@ -671,10 +738,11 @@ class LotSales:
         issuer_pk = self._check_issuer(lv, iss['id'])
         n, tr = _net(self.c), self._transfer(lv)
         tt = self._transfer_terms(tr, lv, issuer_pk)
-        if tt['Bs'] != lot_pubkey(self._secret(), deal_id, 'seller'):
+        sec = self._secret(deal_id, 'seller', lv.get('seller_key'))
+        if tt['Bs'] != lot_pubkey(sec, deal_id, 'seller'):
             raise ValunError('bad_template', 'the transfer is not from my seller lot key; nothing was signed')
         m = self._condition(tt, rec['payment_hash'], rec['deadline_ms'], n)
-        body = {'payment_hash': rec['payment_hash'], 'deadline_ms': rec['deadline_ms'], 'signature': lot_sign(self._secret(), deal_id, 'seller', m),
+        body = {'payment_hash': rec['payment_hash'], 'deadline_ms': rec['deadline_ms'], 'signature': lot_sign(sec, deal_id, 'seller', m),
                 'invoice': invoice.strip()}
         r = _lots_route(self.c, 'POST', f"/pilot/v1/transfers/{tr['id']}/condition", body)
         remember(self.c, deal_id, hold_id=((r or {}).get('condition') or {}).get('hold_id'), invoice_attached=True)
@@ -721,18 +789,19 @@ class LotSales:
         terms_hash = (d.get('agreement') or {}).get('terms_hash')
         if not (isinstance(terms_hash, str) and re.fullmatch(r'[0-9a-f]{64}', terms_hash)):
             raise ValunError('bad_template', 'the deal shows no agreed terms hash')
-        sk, pk = release_key(self._secret(), deal_id, terms_hash, hid)
+        sec = self._secret(deal_id, 'seller', lv.get('seller_key'))
+        sk, pk = release_key(sec, deal_id, terms_hash, hid)
         ref = sale_ref(deal_id, terms_hash)
         if lv.get('sale_ref') not in (None, ref.hex()):
             raise ValunError('bad_template', "the lot section names another sale reference than this deal's agreed terms give; nothing was released")
         n = _net(self.c)
-        body = {'signature': lot_sign(self._secret(), deal_id, 'seller', sealed_release_message(hid, pk, ref, n['nft'])),
+        body = {'signature': lot_sign(sec, deal_id, 'seller', sealed_release_message(hid, pk, ref, n['nft'])),
                 'release_pubkey': pk, 'sale_ref': ref.hex()}
         r = _lots_route(self.c, 'POST', f"/pilot/v1/transfers/{tr['id']}/lot-release", body)
         box = (r or {}).get('sealed_release') or {}
         if box.get('release_pubkey') != pk or box.get('sale_ref') != ref.hex():
             raise ValunError('bad_sealed_release', 'the answer is not sealed to your release key for this sale; nothing was settled')
-        info = seal_info(hid, ph, n['nft'], lot_pubkey(self._secret(), deal_id, 'seller'), pk, ref)
+        info = seal_info(hid, ph, n['nft'], lot_pubkey(sec, deal_id, 'seller'), pk, ref)
         pre = open_sealed_release(sk, box, info)
         if hashlib.sha256(pre).hexdigest() != ph:
             raise ValunError('bad_sealed_release', "the sealed preimage is not the held sale's; nothing was settled")
@@ -799,7 +868,8 @@ class LotSales:
             why = verify_binding(self.c, deal_id, 'buyer', (lv.get('bindings') or {}).get('buyer'))
             if why:
                 raise ValunError('bad_template', f'the buyer lot key bound to this deal is not this profile\'s ({why})')
-        remember(self.c, deal_id, role='buyer', lot_pubkey=lot_pubkey(self._secret(), deal_id, 'buyer'), issuer_id=iss['id'],
+        sec = self._secret(deal_id, 'buyer', lv.get('buyer_key'))
+        remember(self.c, deal_id, role='buyer', lot_pubkey=lot_pubkey(sec, deal_id, 'buyer'), issuer_id=iss['id'],
                  amount=terms_of(d)['price']['amount'], price_sat=price, counterparty=terms_of(d)['payer']['id'], source='profile')
         if d.get('status') == 'agreed':
             self.c.deliver(deal_id, f'ready to pay {price} sat over Lightning once the tracker holds the sale ({QUOTE_TAG})', title='ready to pay')
@@ -830,7 +900,8 @@ class LotSales:
         cond = (tr or {}).get('condition')
         if not cond or not cond.get('invoice'):
             return {'deal_id': deal_id, 'say': ["Waiting for the seller to split, pay and attach its invoice to the held sale."]}
-        mine = lot_pubkey(self._secret(), deal_id, 'buyer')
+        sec = self._secret(deal_id, 'buyer', lv.get('buyer_key'))
+        mine = lot_pubkey(sec, deal_id, 'buyer')
         n = _net(self.c)
         tt = self._transfer_terms(tr, lv, issuer_pk)
         if tt['Ds'] != mine or f"{tt['A']}>{tt['Ds']}" not in {e.get('edge') for e in tr.get('edges') or [] if isinstance(e, dict)}:
@@ -850,8 +921,8 @@ class LotSales:
             raise ValunError('invoice_mismatch', f"the seller's invoice is for {inv['amount_sat']} sat, not the agreed {price}: do not pay it; nothing was signed")
         signed_by = (cond.get('signed_by') or [])
         if 'payee' not in signed_by:
-            body = {'payment_hash': cond['payment_hash'], 'deadline_ms': cond['deadline_ms'], 'signature': lot_sign(self._secret(), deal_id, 'buyer', m),
-                    'to_recipient_signature': lot_sign(self._secret(), deal_id, 'buyer', _M(tt['A'], tt['Ds'], tt['to_new'], tt['T'], n))}
+            body = {'payment_hash': cond['payment_hash'], 'deadline_ms': cond['deadline_ms'], 'signature': lot_sign(sec, deal_id, 'buyer', m),
+                    'to_recipient_signature': lot_sign(sec, deal_id, 'buyer', _M(tt['A'], tt['Ds'], tt['to_new'], tt['T'], n))}
             tr = _lots_route(self.c, 'POST', f"/pilot/v1/transfers/{tr['id']}/condition", body)
         remember(self.c, deal_id, transfer_id=tr['id'], hold_id=cond.get('hold_id'), payment_hash=cond['payment_hash'], deadline_ms=cond['deadline_ms'],
                  invoice=cond['invoice'], issuer_pubkey=tt['A'])
@@ -908,7 +979,8 @@ class LotSales:
             rec = found[deal_id]
             remember(self.c, deal_id, **rec)
         role = rec['role']
-        pk = lot_pubkey(self._secret(), deal_id, role)
+        sec = self._secret(deal_id, role, rec['lot_pubkey'])
+        pk = lot_pubkey(sec, deal_id, role)
         if pk != rec['lot_pubkey']:
             raise ValunError('bad_template', 'the lot record names another key than this profile derives; nothing was signed')
         lv = self.lot_view(deal_id)
@@ -925,7 +997,7 @@ class LotSales:
         if amount is not None and amount > can:
             raise ValunError('insufficient_claim', f'at most {can} can be collected on this lot key now')
         want = can if amount is None else amount
-        r = self.c.redeem(iss['id'], want, broadcast=broadcast, recipient_pubkey=pk, secret_hex=lot_secret(self._secret(), deal_id, role).hex())
+        r = self.c.redeem(iss['id'], want, broadcast=broadcast, recipient_pubkey=pk, secret_hex=lot_secret(sec, deal_id, role).hex())
         if broadcast:
             remember(self.c, deal_id, collect_tx=r.get('tx_id'), collected_amount=want)
         out = {k: v for k, v in r.items() if k != 'signed'}
@@ -1029,7 +1101,10 @@ class LotSales:
             role = rec.get('role')
             if role not in ROLES or not rec.get('lot_pubkey'):
                 continue
-            pk = lot_pubkey(self._secret(), did, role)
+            try:
+                pk = lot_pubkey(self._secret(did, role, rec.get('lot_pubkey')), did, role)
+            except ValunError:
+                pk = lot_pubkey(self._secret(), did, role)
             d = by_id.get(did) or self.deal(did)
             t = terms_of(d) or {}
             try:

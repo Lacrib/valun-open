@@ -1423,8 +1423,8 @@ def cmd_enroll(args):
     sends that one again, with no code to give. The network signed for is the one the server names (_enroll_network);
     once enrolled, the profile gets the settings a join writes for this kind of participant (_settle_enrolled)."""
     store = _store(args)
-    if store.token() and store.secret():
-        print(f"Profile '{args.profile}' already holds an agent key. Revoke it in the owner console first, or use --profile.")
+    if store.token() and store.secret() and not getattr(args, 'replace', False):
+        print(f"Profile '{args.profile}' already holds an agent key. Revoke it in the owner console first and run with --replace, or use --profile.")
         return 1
     server = _server(args, store)
     pending = vc.pending_enrollment_of(store.state)
@@ -1502,7 +1502,7 @@ def _enroll_and_settle(args, store, server, pid, code, net, server_net, context=
     """Client.enroll, then the profile's settings (_settle_enrolled); says what happened. 0 when enrolled, else 1."""
     c = vc.Client(store, server)
     try:
-        r = c.enroll(pid, code, context=context)
+        r = c.enroll(pid, code, context=context, replace=bool(getattr(args, 'replace', False)))
     except vc.ValunError as e:
         for line in _enroll_refusal(args, e, server, pid, net, server_net):
             print(line)
@@ -3942,6 +3942,8 @@ def main(argv=None):
     e.add_argument('--participant')
     e.add_argument('--server')
     e.add_argument('--code-from-stdin', action='store_true')
+    e.add_argument('--replace', action='store_true',
+                   help='replace the revoked agent key in this profile (keeping its lot derivation secret for open lots)')
     sub.add_parser('status', help='what this profile is connected to')
     co = sub.add_parser('console', help="the owner console of this profile's server: its address, where your owner token "
                                         'is, what waits for you there; opens it in your browser')

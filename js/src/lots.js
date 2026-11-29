@@ -7,7 +7,7 @@
 // payee) by bindingText signed with the registered key and with the lot key. Valun keeps the signed binding with the
 // deal, so a client that lost its lot records finds its lots again in its deal list (recover), each binding checked
 // against the key its own secret derives and its registered key. A profile that enrolls a new key derives other lot keys.
-import {N, publicKey, sign, verifyHex, debtKey} from './basis.js';
+import {N, publicKey, sign, verifyHex, debtKey, noteMessage} from './basis.js';
 import {bigIntToBytes, bytesToBigInt, bytesToHex, concatBytes, hexToBytes, utf8} from './bytes.js';
 import {ValunError} from './errors.js';
 import {sha256} from './sha256.js';
@@ -55,6 +55,17 @@ export function heldConditionMessage({issuer, fromKey, toKey, amount, timestamp,
 /** basis/held-decision/1: the payer's release (or refusal) of a held transfer. */
 export const decisionMessage = (holdId, nft, release = true) =>
   concatBytes(utf8('basis/held-decision/1'), hexToBytes(holdId), new Uint8Array([release ? 1 : 0]), hexToBytes(nft));
+
+/**
+ * The two note slots of a lot payment (<A>><Bs>:new and <A>><Ds>:new): a lot payment takes the held path from its
+ * first signature and never signs an ordinary <A>><Bs>:prior acknowledgment.
+ */
+export function lotPaymentMessages({issuer, sellerKey, buyerKey, amount, timestamp, fromBefore, toBefore, nft, denomination = 'erg'}) {
+  return {
+    [`${issuer}>${sellerKey}:new`]: noteMessage(issuer, sellerKey, fromBefore.total - amount, timestamp, nft, denomination),
+    [`${issuer}>${buyerKey}:new`]: noteMessage(issuer, buyerKey, (toBefore ? toBefore.total : 0) + amount, timestamp, nft, denomination),
+  };
+}
 
 // ---- BOLT11, as far as a buyer checks one (the checksum, not the node's signature) ----
 const B32 = 'qpzry9x8gf2tvdw0s3jn54khce6mua7l';
@@ -135,25 +146,30 @@ export function priceSatOf(terms) {
 }
 
 /**
- * null when binding b binds lot key `expectedPubkey` (when given: the key this profile derives) for the deal and role,
- * signed by `registeredKey` and by the bound key; otherwise why not.
+ * null when binding b binds lot key `expectedPubkey` (or one of `expectedPubkeys`, when given: the keys this profile
+ * derives) for the deal and role, signed by `registeredKey` (or one of `registeredKeys`) and by the bound key; otherwise why not.
  */
-export function verifyBinding(b, {dealId, role, registeredKey, expectedPubkey = null}) {
+export function verifyBinding(b, {dealId, role, registeredKey, registeredKeys = null, expectedPubkey = null, expectedPubkeys = null}) {
   if (!b || typeof b !== 'object' || typeof b.pubkey !== 'string') return 'no binding';
-  if (expectedPubkey !== null && b.pubkey !== expectedPubkey) return 'the bound key is not the one this profile derives for this deal and role';
+  const expKeys = Array.isArray(expectedPubkeys) ? expectedPubkeys : (expectedPubkey !== null ? [expectedPubkey] : null);
+  if (expKeys !== null && !expKeys.includes(b.pubkey)) return 'the bound key is not the one this profile derives for this deal and role';
   const text = bindingText(dealId, role, b.pubkey);
   if (b.text !== undefined && b.text !== null && b.text !== text) return 'the binding is not over the text this deal, role and key give';
-  if (!verifyHex(b.signature, utf8(text), registeredKey)) return 'the binding is not signed by the registered key';
+  const regKeys = Array.isArray(registeredKeys) && registeredKeys.length ? registeredKeys : [registeredKey];
+  if (!regKeys.some(rk => typeof rk === 'string' && verifyHex(b.signature, utf8(text), rk))) {
+    return 'the binding is not signed by the registered key';
+  }
   if (!verifyHex(b.lot_signature, utf8(text), b.pubkey)) return 'the binding is not signed by the lot key';
   return null;
 }
 
 /**
  * The lots of participant `participantId` found in its deal list (each deal view's lot section), as recover() in the
- * Python client: {found: {deal_id: record}, refused: [{deal_id, role, why}]}. lotPubkeyOf(dealId, role) derives this
- * profile's lot key; registeredKey is its registered key.
+ * Python client: {found: {deal_id: record}, refused: [{deal_id, role, why}]}. lotPubkeyOf(dealId, role) (or
+ * lotPubkeysOf(dealId, role) across rotated keys) derives this profile's lot keys; registeredKey / registeredKeys are
+ * its registered keys.
  */
-export function recover(deals, {participantId, registeredKey, lotPubkeyOf}) {
+export function recover(deals, {participantId, registeredKey, registeredKeys = null, lotPubkeyOf, lotPubkeysOf = null}) {
   const found = {}, refused = [];
   for (const d of Array.isArray(deals) ? deals : []) {
     const lot = d?.lot, t = termsOf(d);
@@ -162,7 +178,8 @@ export function recover(deals, {participantId, registeredKey, lotPubkeyOf}) {
     const b = role ? lot.bindings?.[role] : null;
     if (!b) continue;
     const did = d.id ?? t.deal_id;
-    const why = verifyBinding(b, {dealId: did, role, registeredKey, expectedPubkey: lotPubkeyOf(did, role)});
+    const expectedPubkeys = typeof lotPubkeysOf === 'function' ? lotPubkeysOf(did, role) : [lotPubkeyOf(did, role)];
+    const why = verifyBinding(b, {dealId: did, role, registeredKey, registeredKeys, expectedPubkeys});
     if (why) { refused.push({deal_id: did, role, why}); continue; }
     const h = lot.hold || {};
     found[did] = {role, lot_pubkey: b.pubkey, issuer_id: lot.issuer?.id ?? null, issuer_pubkey: lot.issuer?.pubkey ?? null,

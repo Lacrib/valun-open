@@ -4,7 +4,7 @@
   "agent.py": "974c63a20c91ea5edc9b3e7ed095674fec5eb9dc436a547fbd0baaed84e67a01",
   "avl.py": "f2ac55e537a29c2cfc7d847012b000f6c452907c788c9da6f92d968d9e03a35a",
   "basis.py": "994db7dd38ff4d9badbb0e3a65825dd8635704b3309e0fcfef1ca14db3c67338",
-  "client.py": "46f5609d6ce38f644e25954e25ed39258c7992c43bd9337f41358d83f0fed2ca",
+  "client.py": "d79f693ed5192e09ea217893cddfc073c6861a50d5c69c688f1953f460ef48ce",
   "fences.py": "5eff8f249101a89e0c7f90a1339ec1a874302bcc8ce387d7971e4c55c8b875bf",
   "mcp_server.py": "b1f7dcd7cc223bdb6e8abc9cfc3d9fda90534bb604b53fc1c4060be0db25e353",
   "measure.py": "17defc6922409ca1e35b6c6e825dacc43a153f87e2bc4f0aa6442f415813af46",

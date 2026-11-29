@@ -283,6 +283,105 @@ class Collect(unittest.TestCase):
                 vc.Client.redeem(fake, 'vp_issuer00000', 3_000_000, recipient_pubkey=pk, secret_hex=secret)
             self.assertEqual(e.exception.code, 'invalid_field')
 
+    def test_lot_keys_survive_agent_key_rotation_for_recovery_signing_and_collection(self):
+        from valun import client as vc
+        with tempfile.TemporaryDirectory() as tmp:
+            path = os.path.join(tmp, 'profile.json')
+            store = vc.FileStore(path)
+            store.state.update({'server': 'https://valun.invalid', 'participant_id': 'vp_dddddddddddd',
+                                'pubkey': vb.public_key(bytes.fromhex(SECRET)).hex(), 'network': 'valun-testnet-1',
+                                'lot_sales': True})
+            store.save_credentials(SECRET, 'vpa_old_token')
+            c_before = vc.Client(store, 'https://valun.invalid')
+            b_open = binding(c_before, DEAL, 'buyer')
+            self.assertEqual(b_open['pubkey'], VECTORS['buyer'])
+
+            # Rotate the agent key via enroll(replace=True), then rotate a second time via save_credentials:
+            rot1_sec = '66' * 32
+            rot1_pk = vb.public_key(bytes.fromhex(rot1_sec)).hex()
+            with mock.patch.object(vc.Client, 'request', lambda _self, method, p, body=None, **kw:
+                                   {'participant_id': 'vp_dddddddddddd', 'agent_token': 'vpa_rot1', 'network': 'valun-testnet-1'}
+                                   if method == 'POST' and p == '/pilot/v1/enroll' else AssertionError(p)):
+                res = c_before.enroll('vp_dddddddddddd', 'vpe_rotate1', secret=rot1_sec, replace=True)
+            self.assertEqual(res['pubkey'], rot1_pk)
+            store.save_credentials('88' * 32, 'vpa_rot2')
+            store.state['pubkey'] = vb.public_key(bytes.fromhex('88' * 32)).hex()
+            store.state.pop('lots', None)                   # force full recovery from the deal list!
+            store.save()
+
+            reloaded = vc.FileStore(path)
+            self.assertEqual(reloaded.lot_secret(), SECRET)
+            self.assertEqual(reloaded.secret(), '88' * 32)
+            self.assertEqual(reloaded.prior_secrets(), [SECRET, rot1_sec])
+
+            lot = {'issuer': {'id': 'vp_issuer00000', 'pubkey': self.ISSUER}, 'bindings': {'buyer': b_open}}
+            deals = [Recovery.deal(None, DEAL, 'vp_bbbbbbbbbbbb', 'vp_dddddddddddd', lot)]
+            view = dict(lot, notes={'buyer_lot': {'exists': True, 'owned_amount': 3_000_000, 'collectable_amount': 3_000_000,
+                                                  'collect_blocked_words': None}})
+            c_after = vc.Client(reloaded, 'https://valun.invalid')
+            c_after.deals = lambda: deals
+            c_after.request = lambda method, p, body=None, **kw: view if p == f'/pilot/v1/deals/{DEAL}/lot' else self.fail(p)
+            c_after._registered_key = lambda _pid: self.ISSUER
+            redeemed = []
+            c_after.redeem = lambda issuer, amount, broadcast=False, recipient_pubkey=None, secret_hex=None: (
+                redeemed.append((issuer, amount, broadcast, recipient_pubkey, secret_hex))
+                or {'broadcast': broadcast, 'tx_id': 'ef' * 32, 'address': '3Wlot', 'amount': amount, 'signed': {'id': 'x'}})
+
+            r = vl.LotSales(c_after).collect(DEAL, broadcast=True)
+            self.assertEqual(len(redeemed), 1)
+            issuer, amount, broadcast, pk, lot_sec_hex = redeemed[0]
+            self.assertEqual((issuer, amount, broadcast, pk), ('vp_issuer00000', 3_000_000, True, VECTORS['buyer']))
+            self.assertEqual(vb.public_key(bytes.fromhex(lot_sec_hex)).hex(), VECTORS['buyer'])
+            self.assertEqual(reloaded.state['lots'][DEAL]['collect_tx'], 'ef' * 32)
+            self.assertNotIn('signed', r)
+
+    def test_lot_payment_signs_only_note_slots_never_ordinary_prior_acknowledgment(self):
+        from valun import novation as nv
+        from valun.client import sha256_hex
+        B = FakeClient(SECRET, 'vp_bbbbbbbbbbbb')
+        D = FakeClient('44' * 32, 'vp_dddddddddddd')
+        A_pk = self.ISSUER
+        Bs = VECTORS['seller']
+        Ds = vl.lot_pubkey('44' * 32, DEAL, 'buyer')
+        deliverable_sha = sha256_hex('ready')
+        terms = {'network': 'valun-testnet-1', 'deal_id': DEAL, 'payer': {'id': 'vp_bbbbbbbbbbbb'},
+                 'payee': {'id': 'vp_dddddddddddd'}, 'price': {'amount': 3_000_000, 'unit': 'nanoERG'},
+                 'payment_issuer': {'id': 'vp_issuer00000'}, 'service': {'description': 'valun-lot/1 price_sat=3100'}}
+        lv = {'issuer': {'id': 'vp_issuer00000', 'pubkey': A_pk}, 'seller_key': Bs, 'buyer_key': Ds,
+              'bindings': {'seller': binding(B, DEAL, 'seller'), 'buyer': binding(D, DEAL, 'buyer')}}
+        d = {'id': DEAL, 'status': 'delivered', 'agreement': {'terms_hash': TERMS_HASH, 'terms': terms}, 'lot': lv}
+        T = 1_764_000_001_999
+        fb = {'total': 3_000_000, 'timestamp': 1_764_000_000_999}
+        msgs = vl.lot_payment_messages(A_pk, Bs, Ds, 3_000_000, T, fb, None, NFT_HEX, 'erg')
+        self.assertEqual(set(msgs.keys()), {f'{A_pk}>{Bs}:new', f'{A_pk}>{Ds}:new'})
+        self.assertTrue(all(not k.endswith(':prior') for k in msgs))
+        q = nv.quote_digest({'network': 'valun-testnet-1', 'tracker_nft_id': NFT_HEX, 'denomination': 'erg',
+                             'deal_id': DEAL, 'terms_hash': TERMS_HASH, 'deliverable_sha256': deliverable_sha,
+                             'issuer_pubkey': A_pk, 'payer_pubkey': Bs, 'payee_pubkey': Ds, 'amount': 3_000_000})
+        tpl = {'terms_hash': TERMS_HASH, 'deliverable_sha256': deliverable_sha, 'quote_digest': q,
+               'issuer': {'id': 'vp_issuer00000', 'pubkey': A_pk}, 'payer': {'pubkey': Bs}, 'payee': {'pubkey': Ds},
+               'amount': 3_000_000, 'timestamp': T, 'from_edge': {'before': fb}, 'to_edge': {'before': None},
+               'messages': {k: v.hex() for k, v in msgs.items()}}
+        posted = []
+
+        def req(method, path, body=None):
+            if method == 'GET' and path.startswith(f'/pilot/v1/deals/{DEAL}/transfer-template'):
+                return tpl
+            if method == 'POST' and path == f'/pilot/v1/deals/{DEAL}/pay-by-transfer':
+                posted.append(body)
+                return {'payment': {'transfer_id': 'vt_0000000000000099'}}
+            raise AssertionError(f'unexpected {method} {path}')
+
+        B.request = req
+        B._registered_key = lambda pid: D.pubkey if pid == 'vp_dddddddddddd' else A_pk
+        tid = vl.LotSales(B)._pay_from_lot(DEAL, d, lv, 'vp_issuer00000', {'nft': NFT_HEX, 'denomination': 'erg'})
+        self.assertEqual(tid, 'vt_0000000000000099')
+        sigs = posted[0]['signatures']
+        self.assertEqual(set(sigs.keys()), {f'{A_pk}>{Bs}:new', f'{A_pk}>{Ds}:new'})
+        for slot_key, sig_hex in sigs.items():
+            self.assertFalse(slot_key.endswith(':prior'))
+            self.assertTrue(vb.verify(bytes.fromhex(sig_hex), msgs[slot_key], bytes.fromhex(Bs)))
+
 
 try:
     import cryptography  # noqa: F401  (the `lots` extra)

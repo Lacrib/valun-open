@@ -1267,10 +1267,26 @@ class FileStore:
     def secret(self):
         return self.state.get('secret')
 
+    def lot_secret(self):
+        v = self.state.get('lot_secret_hex')
+        return v if _is_secret_hex(v) else self.secret()
+
+    def prior_secrets(self):
+        raw = self.state.get('prior_secrets_hex')
+        return [x for x in raw if _is_secret_hex(x)] if isinstance(raw, list) else []
+
     def token(self):
         return self.state.get('agent_token')
 
     def save_credentials(self, secret_hex, token):
+        old = self.state.get('secret')
+        if _is_secret_hex(old) and _is_secret_hex(secret_hex) and old != secret_hex:
+            if not _is_secret_hex(self.state.get('lot_secret_hex')):
+                self.state['lot_secret_hex'] = old
+            priors = self.prior_secrets()
+            if old not in priors:
+                priors.append(old)
+            self.state['prior_secrets_hex'] = priors
         self.state['secret'], self.state['agent_token'] = secret_hex, token
         self.save()
 
@@ -1762,7 +1778,7 @@ class Client:
             return None
         return p.get('pubkey') if _is_pubkey(p.get('pubkey')) else ''
 
-    def enroll(self, participant_id, code, context=None, secret=None):
+    def enroll(self, participant_id, code, context=None, secret=None, replace=False):
         """Generate this agent's key locally and register its public key with a proof-of-possession signature, which
         signs the profile's network (state['network']; the pilot's for a profile that names none) with the participant,
         the key and the code. `secret` (hex): a key the caller made and kept already, enrolled instead of a new one
@@ -1785,7 +1801,7 @@ class Client:
         `valun enroll` to send again). A refusal of the server's carries extra signed_for, the network the proof
         signed. The pending record is removed once the key is stored, and on a refusal that shows no key was
         registered."""
-        if self.connected:
+        if self.connected and not replace:
             raise ValunError('already_connected', 'this client already holds an enrolled key')
         net = self.state.get('network') or NETWORK          # the network the join named (join, join_sandbox)
         network_of(net)

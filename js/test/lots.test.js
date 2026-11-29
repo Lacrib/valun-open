@@ -77,3 +77,64 @@ test('the Client: lot methods are off until the profile turns lot sales on; reco
   assert.equal(c.state.lots[b.deal_id].lot_pubkey, b.pubkey);
   assert.deepEqual((await c.recoverLots()).recovered, [], 'a lot the records hold is not recovered again');
 });
+
+test('lot payment takes the held path from its first signature: payLot signs only the two :new note slots, never :prior', async () => {
+  const {novation, sha256Hex} = await import('../src/index.js');
+  const sellerSecret = V.keys[0].secret, dealId = V.keys[0].deal_id;
+  const sellerRegPk = basis.bytesToHex ? bytesToHex(basis.publicKey(sellerSecret)) : V.bindings[0].registered_key;
+  const buyerSecret = '44'.repeat(32), buyerRegPk = bytesToHex(basis.publicKey(buyerSecret));
+  const issuerPk = '02' + '33'.repeat(32), nft = '42'.repeat(32);
+  const Bs = lots.lotPubkey(sellerSecret, dealId, 'seller');
+  const Ds = lots.lotPubkey(buyerSecret, dealId, 'buyer');
+  const bText = lots.bindingText(dealId, 'buyer', Ds);
+  const buyerBinding = {
+    participant: 'vp_dddddddddddd', pubkey: Ds, text: bText,
+    signature: bytesToHex(basis.sign(utf8(bText), buyerSecret, buyerRegPk)),
+    lot_signature: lots.lotSign(buyerSecret, dealId, 'buyer', utf8(bText)),
+  };
+  const termsHash = 'ab'.repeat(32), deliverableSha = sha256Hex('ready');
+  const T = 1_764_000_001_999, fb = {total: 3_000_000, timestamp: 1_764_000_000_999};
+  const msgs = lots.lotPaymentMessages({issuer: issuerPk, sellerKey: Bs, buyerKey: Ds, amount: 3_000_000, timestamp: T,
+    fromBefore: fb, toBefore: null, nft, denomination: 'erg'});
+  assert.deepEqual(Object.keys(msgs).sort(), [`${issuerPk}>${Bs}:new`, `${issuerPk}>${Ds}:new`].sort());
+  assert.ok(Object.keys(msgs).every(k => !k.endsWith(':prior')));
+  const q = novation.quoteDigest({network: 'valun-testnet-1', tracker_nft_id: nft, denomination: 'erg', deal_id: dealId,
+    terms_hash: termsHash, deliverable_sha256: deliverableSha, issuer_pubkey: issuerPk, payer_pubkey: Bs, payee_pubkey: Ds, amount: 3_000_000});
+  const posted = [];
+  const dealView = {
+    id: dealId, status: 'delivered',
+    agreement: {terms_hash: termsHash, terms: {network: 'valun-testnet-1', deal_id: dealId, payer: {id: 'vp_bbbbbbbbbbbb'},
+      payee: {id: 'vp_dddddddddddd'}, price: {amount: 3_000_000, unit: 'nanoERG'}, payment_issuer: {id: 'vp_issuer00000'},
+      service: {description: 'valun-lot/1 price_sat=3100'}}},
+    lot: {issuer: {id: 'vp_issuer00000', pubkey: issuerPk}, seller_key: Bs, buyer_key: Ds, bindings: {buyer: buyerBinding}},
+  };
+  const tpl = {
+    terms_hash: termsHash, deliverable_sha256: deliverableSha, quote_digest: q,
+    issuer: {id: 'vp_issuer00000', pubkey: issuerPk}, payer: {pubkey: Bs}, payee: {pubkey: Ds},
+    amount: 3_000_000, timestamp: T, from_edge: {before: fb}, to_edge: {before: null},
+    messages: Object.fromEntries(Object.entries(msgs).map(([k, m]) => [k, bytesToHex(m)])),
+  };
+  const store = new MemoryStore({state: {participant_id: 'vp_bbbbbbbbbbbb', pubkey: sellerRegPk, server: 'https://valun.invalid',
+    network: 'valun-testnet-1', lot_sales: true}, secret: sellerSecret, token: 'vpa_seller'});
+  const c = new Client({store, server: 'https://valun.invalid', fetch: async (url, init) => {
+    const p = new URL(url).pathname;
+    if (p === '/pilot/v1/info') return new Response(JSON.stringify({network: 'valun-testnet-1', tracker_nft_id: nft, denomination: 'erg'}), {status: 200});
+    if (p === `/pilot/v1/deals/${dealId}`) return new Response(JSON.stringify(dealView), {status: 200});
+    if (p === '/pilot/v1/participants/vp_dddddddddddd') return new Response(JSON.stringify({id: 'vp_dddddddddddd', status: 'active', pubkey: buyerRegPk}), {status: 200});
+    if (p === `/pilot/v1/deals/${dealId}/transfer-template`) return new Response(JSON.stringify(tpl), {status: 200});
+    if (p === `/pilot/v1/deals/${dealId}/pay-by-transfer`) {
+      posted.push(JSON.parse(init.body));
+      return new Response(JSON.stringify({payment: {transfer_id: 'vt_0000000000000099'}}), {status: 200});
+    }
+    throw new Error(`unexpected ${p}`);
+  }});
+  const tid = await c.payLot(dealId, 'vp_issuer00000');
+  assert.equal(tid, 'vt_0000000000000099');
+  assert.equal(posted.length, 1);
+  const sigs = posted[0].signatures;
+  assert.deepEqual(Object.keys(sigs).sort(), [`${issuerPk}>${Bs}:new`, `${issuerPk}>${Ds}:new`].sort());
+  for (const [k, sigHex] of Object.entries(sigs)) {
+    assert.ok(!k.endsWith(':prior'));
+    assert.equal(basis.verifyHex(sigHex, msgs[k], Bs), true);
+  }
+});

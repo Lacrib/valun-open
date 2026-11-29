@@ -16,6 +16,8 @@ export class FileStore implements ValunStore {
   readonly path: string;
   state: ClientState;
   secret(): string | null;
+  lotSecret(): string | null;
+  priorSecrets(): string[];
   token(): string | null;
   save(): void;
   saveCredentials(secretHex: string, token: string): void;

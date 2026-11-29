@@ -31,6 +31,7 @@ function sleepSync(ms) {
 
 const sleep = ms => new Promise(resolve => setTimeout(resolve, ms));
 const isObject = v => v !== null && typeof v === 'object' && !Array.isArray(v);
+const isSecretHex = v => typeof v === 'string' && /^[0-9a-fA-F]{64}$/.test(v);
 
 /** Replace the contents of `target` with those of `source`, keeping the object (callers hold `store.state`). */
 function replaceIn(target, source) {
@@ -46,6 +47,8 @@ export class FileStore {
 
   #secret = null;
   #token = null;
+  #lotSecret = null;
+  #priorSecrets = [];
 
   /** Loads `filePath` if it exists. Nothing is created until save() or update(). */
   constructor(filePath) {
@@ -63,9 +66,11 @@ export class FileStore {
     if (!isObject(parsed)) {
       throw new ValunError('bad_store', `${filePath} is not a valid Valun state file (not a JSON object)`);
     }
-    const {secret = null, agent_token = null, ...state} = parsed;
+    const {secret = null, agent_token = null, lot_secret_hex = null, prior_secrets_hex = null, ...state} = parsed;
     this.#secret = secret;
     this.#token = agent_token;
+    this.#lotSecret = isSecretHex(lot_secret_hex) ? lot_secret_hex : null;
+    this.#priorSecrets = Array.isArray(prior_secrets_hex) ? prior_secrets_hex.filter(isSecretHex) : [];
     this.state = state;
     if (POSIX) {
       try {
@@ -75,9 +80,15 @@ export class FileStore {
   }
 
   secret() { return this.#secret; }
+  lotSecret() { return this.#lotSecret ?? this.#secret; }
+  priorSecrets() { return [...this.#priorSecrets]; }
   token() { return this.#token; }
 
   saveCredentials(secretHex, token) {
+    if (isSecretHex(this.#secret) && isSecretHex(secretHex) && this.#secret.toLowerCase() !== secretHex.toLowerCase()) {
+      if (!isSecretHex(this.#lotSecret)) this.#lotSecret = this.#secret;
+      if (!this.#priorSecrets.some(x => x.toLowerCase() === this.#secret.toLowerCase())) this.#priorSecrets.push(this.#secret);
+    }
     this.#secret = secretHex;
     this.#token = token;
     this.save();
@@ -85,7 +96,7 @@ export class FileStore {
 
   /** Atomic write: a fresh temporary file created with mode 0600 (O_EXCL), then renamed over the state file. */
   save() {
-    this.#write(this.state, this.#secret, this.#token);
+    this.#write(this.state, this.#secret, this.#token, this.#lotSecret, this.#priorSecrets);
   }
 
   /**
@@ -101,15 +112,18 @@ export class FileStore {
     const release = await this.#lock();
     try {
       const exists = fs.existsSync(this.path);
-      const disk = exists ? this.#read() : {state: structuredClone(this.state), secret: this.#secret, token: this.#token};
+      const disk = exists ? this.#read() : {state: structuredClone(this.state), secret: this.#secret, token: this.#token,
+        lotSecret: this.#lotSecret, priorSecrets: [...this.#priorSecrets]};
       const result = fn(disk.state);
       if (result !== null && typeof result === 'object' && typeof result.then === 'function') {
         throw new TypeError('update(fn): fn must be synchronous (it runs while the profile is locked)');
       }
-      this.#write(disk.state, disk.secret, disk.token);
+      this.#write(disk.state, disk.secret, disk.token, disk.lotSecret, disk.priorSecrets);
       replaceIn(this.state, disk.state);
       this.#secret = disk.secret;
       this.#token = disk.token;
+      this.#lotSecret = disk.lotSecret;
+      this.#priorSecrets = disk.priorSecrets;
       return result;
     } finally {
       release();
@@ -123,6 +137,8 @@ export class FileStore {
     replaceIn(this.state, disk.state);
     this.#secret = disk.secret;
     this.#token = disk.token;
+    this.#lotSecret = disk.lotSecret;
+    this.#priorSecrets = disk.priorSecrets;
   }
 
   // ---------- file access ----------
@@ -147,16 +163,22 @@ export class FileStore {
     if (!isObject(parsed)) {
       throw new ValunError('records_unreadable', `the profile ${this.path} is not a JSON object; nothing was changed or signed`);
     }
-    const {secret = null, agent_token = null, ...state} = parsed;
-    return {state, secret, token: agent_token};
+    const {secret = null, agent_token = null, lot_secret_hex = null, prior_secrets_hex = null, ...state} = parsed;
+    return {state, secret, token: agent_token,
+      lotSecret: isSecretHex(lot_secret_hex) ? lot_secret_hex : null,
+      priorSecrets: Array.isArray(prior_secrets_hex) ? prior_secrets_hex.filter(isSecretHex) : []};
   }
 
-  #write(state, secret, token) {
+  #write(state, secret, token, lotSecret = null, priorSecrets = []) {
     const dir = path.dirname(path.resolve(this.path));
     fs.mkdirSync(dir, {recursive: true, mode: 0o700});
     const data = {...state};
     delete data.secret;
     delete data.agent_token;
+    delete data.lot_secret_hex;
+    delete data.prior_secrets_hex;
+    if (isSecretHex(lotSecret)) data.lot_secret_hex = lotSecret;
+    if (Array.isArray(priorSecrets) && priorSecrets.length) data.prior_secrets_hex = priorSecrets.filter(isSecretHex);
     if (secret !== null && secret !== undefined) data.secret = secret;
     if (token !== null && token !== undefined) data.agent_token = token;
     // one per write: concurrent writers (in this process or another) never share it

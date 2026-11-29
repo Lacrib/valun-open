@@ -298,3 +298,54 @@ test('a restarted client with no lot records recovers the lot itself while colle
   const saved = JSON.parse(fs.readFileSync(file, 'utf8')).lots[L.deal_id];
   assert.deepEqual([saved.role, saved.lot_pubkey, saved.source, saved.transfer_id], ['buyer', L.lot_pubkey, 'recovered from the deal list', 'vt_0000000000000001']);
 });
+
+test('lot keys survive an agent key rotation: open lot is recovered, signed and collected after enroll(replace: true) and saveCredentials', async t => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'valun-lots-rot-'));
+  t.after(() => fs.rmSync(dir, {recursive: true, force: true}));
+  const file = path.join(dir, 'profile.json');
+  fs.writeFileSync(file, JSON.stringify({...STATE, secret: L.profile_secret, agent_token: TOKEN}));
+
+  // Rotate the agent key via enroll({replace: true}), then rotate again via saveCredentials
+  const rot1Bytes = new Uint8Array(32).fill(0x66);
+  const rot2Hex = '88'.repeat(32);
+  const fsBefore = new FileStore(file);
+  const wEnroll = world({
+    store: fsBefore,
+    routes: {'POST /pilot/v1/enroll': {status: 201, body: {participant_id: STATE.participant_id, agent_token: 'vpa_rot1', network: STATE.network}}},
+  });
+  // Inject deterministic secret generator on a Client bound to fsBefore
+  const {Client: ValunClient, basis: vb, bytesToHex: b2h} = await import('../src/index.js');
+  const enrollClient = new ValunClient({
+    store: fsBefore, server: STATE.server,
+    fetch: wEnroll.fetch,
+    generateSecret: () => rot1Bytes.slice(),
+  });
+  const enrolled = await enrollClient.enroll(STATE.participant_id, 'vpe_rotate1', {replace: true});
+  assert.equal(enrolled.pubkey, b2h(vb.publicKey(rot1Bytes)));
+  fsBefore.saveCredentials(rot2Hex, 'vpa_rot2');
+  fsBefore.state.pubkey = b2h(vb.publicKey(new Uint8Array(32).fill(0x88)));
+  delete fsBefore.state.lots;
+  fsBefore.save();
+
+  // Reopen from disk: secret is rot2Hex, lotSecret stays pinned to L.profile_secret, nothing secret in state
+  const fsAfter = new FileStore(file);
+  assert.equal(fsAfter.secret(), rot2Hex);
+  assert.equal(fsAfter.lotSecret(), L.profile_secret);
+  assert.deepEqual(fsAfter.priorSecrets(), [L.profile_secret, b2h(rot1Bytes)]);
+  assert.ok(!JSON.stringify(fsAfter.state).includes(L.profile_secret));
+  assert.ok(!JSON.stringify(fsAfter.state).includes(rot2Hex));
+
+  const wAfter = world({store: fsAfter});
+  assert.equal(wAfter.client.lotPubkey(L.deal_id, 'buyer'), L.lot_pubkey, 'new/derived lot key stays pinned to lot_secret_hex');
+  const rec = await wAfter.client.recoverLots();
+  assert.deepEqual(rec.refused, []);
+  assert.deepEqual(rec.recovered, [L.deal_id]);
+
+  // Wipe state.lots again and prove collectLot recovers and signs with the pre-rotation lot key!
+  delete fsAfter.state.lots;
+  fsAfter.save();
+  const wCollect = world({store: new FileStore(file)});
+  const r = await wCollect.client.collectLot(L.deal_id, {broadcast: true});
+  assert.equal(r.address, L.lot_address);
+  assertSignedByLotKeyOnly(sentTo(wCollect, SUBMIT)[0], L.lot_pubkey);
+});

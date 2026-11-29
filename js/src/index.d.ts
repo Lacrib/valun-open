@@ -400,6 +400,10 @@ export interface ValunStore {
   state: ClientState;
   /** The agent's 32-byte secret key as 64 hex, or null. */
   secret(): string | null;
+  /** Optional: the pinned lot derivation secret as 64 hex (survives agent key rotation). */
+  lotSecret?(): string | null;
+  /** Optional: prior agent secrets rotated out of this profile. */
+  priorSecrets?(): string[];
   /** The agent token, or null. */
   token(): string | null;
   save(): void | Promise<void>;
@@ -412,9 +416,11 @@ export interface ValunStore {
 
 /** Keeps everything in memory; the key and token sit in private fields (not enumerable, not inspectable). */
 export class MemoryStore implements ValunStore {
-  constructor(init?: {state?: ClientState; secret?: string | null; token?: string | null});
+  constructor(init?: {state?: ClientState; secret?: string | null; token?: string | null; lotSecret?: string | null; priorSecrets?: string[]});
   state: ClientState;
   secret(): string | null;
+  lotSecret(): string | null;
+  priorSecrets(): string[];
   token(): string | null;
   save(): void;
   saveCredentials(secretHex: string, token: string): void;
@@ -580,7 +586,7 @@ export class Client {
   /** Join without an invite as a sandbox-only participant, where the server offers it (otherwise rejects with not_found). */
   joinSandbox(request: Omit<JoinRequest, 'invite' | 'services'>): Promise<JoinResponse & {sandbox_only?: boolean; sandbox_expires_at?: string; note?: string}>;
   /** Generates the key locally and registers it; stores key and agent token; returns neither. */
-  enroll(participantId: string, code: string): Promise<{participant_id: string; pubkey: string; network: string}>;
+  enroll(participantId: string, code: string, options?: {replace?: boolean}): Promise<{participant_id: string; pubkey: string; network: string}>;
 
   /** GET /info. An enrolled profile is pinned to the tracker and unit it names the first time; another answer later is refused (tracker_mismatch). */
   info(): Promise<NetworkInfo>;
@@ -747,6 +753,7 @@ export class Client {
    * Without broadcast the redemption is checked and signed, not submitted.
    */
   collectLot(dealId: string, options?: {amount?: number | null; broadcast?: boolean}): Promise<LotCollectResult>;
+  payLot(dealId: string, issuerId: string): Promise<string | null>;
 }
 
 export interface ReserveResult {
@@ -1027,12 +1034,18 @@ export namespace lots {
     fromBefore: {total: number; timestamp: number}; toBefore: {total: number; timestamp: number} | null; paymentHash: string; deadlineMs: number;
     nft: string; denomination?: string}): Uint8Array;
   function decisionMessage(holdId: string, nft: string, release?: boolean): Uint8Array;
+  function lotPaymentMessages(o: {issuer: string; sellerKey: string; buyerKey: string; amount: number; timestamp: number;
+    fromBefore: {total: number; timestamp: number}; toBefore: {total: number; timestamp: number} | null;
+    nft: string; denomination?: string}): Record<string, Uint8Array>;
   function bolt11(invoice: string): {network: string; amount_msat: number | null; amount_sat: number | null; timestamp: number;
     payment_hash: string; payee_node: string | null; expiry_s: number};
   function termsOf(deal: unknown): Record<string, any> | null;
   function priceSatOf(terms: unknown): number | null;
-  function verifyBinding(b: Binding | null | undefined, o: {dealId: string; role: 'seller' | 'buyer'; registeredKey: string; expectedPubkey?: string | null}): string | null;
-  function recover(deals: unknown[], o: {participantId: string; registeredKey: string; lotPubkeyOf: (dealId: string, role: 'seller' | 'buyer') => string}):
+  function verifyBinding(b: Binding | null | undefined, o: {dealId: string; role: 'seller' | 'buyer'; registeredKey: string;
+    registeredKeys?: string[] | null; expectedPubkey?: string | null; expectedPubkeys?: string[] | null}): string | null;
+  function recover(deals: unknown[], o: {participantId: string; registeredKey: string; registeredKeys?: string[] | null;
+    lotPubkeyOf: (dealId: string, role: 'seller' | 'buyer') => string;
+    lotPubkeysOf?: ((dealId: string, role: 'seller' | 'buyer') => string[]) | null}):
     {found: Record<string, LotRecord>; refused: Array<{deal_id: string; role: string; why: string}>};
 }
 
