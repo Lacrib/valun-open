@@ -137,6 +137,121 @@ class HappyEyeballsTests(unittest.TestCase):
             for c in accepted:
                 c.close()
 
+    def test_family_interleaving_v6_first_and_v4_first(self):
+        for infos, expected in [
+            (
+                [
+                    (socket.AF_INET6, socket.SOCK_STREAM, socket.IPPROTO_TCP, '', ('2001:db8::1', 443, 0, 0)),
+                    (socket.AF_INET6, socket.SOCK_STREAM, socket.IPPROTO_TCP, '', ('2001:db8::2', 443, 0, 0)),
+                    (socket.AF_INET, socket.SOCK_STREAM, socket.IPPROTO_TCP, '', ('192.0.2.1', 443)),
+                    (socket.AF_INET, socket.SOCK_STREAM, socket.IPPROTO_TCP, '', ('192.0.2.2', 443)),
+                ],
+                ['2001:db8::1', '192.0.2.1', '2001:db8::2', '192.0.2.2'],
+            ),
+            (
+                [
+                    (socket.AF_INET, socket.SOCK_STREAM, socket.IPPROTO_TCP, '', ('192.0.2.10', 443)),
+                    (socket.AF_INET, socket.SOCK_STREAM, socket.IPPROTO_TCP, '', ('192.0.2.11', 443)),
+                    (socket.AF_INET6, socket.SOCK_STREAM, socket.IPPROTO_TCP, '', ('2001:db8::9', 443, 0, 0)),
+                ],
+                ['192.0.2.10', '2001:db8::9', '192.0.2.11'],
+            ),
+        ]:
+            attempted = []
+            closed = []
+
+            class FailSock:
+                def __init__(self):
+                    self.closed = False
+
+                def setblocking(self, _f):
+                    pass
+
+                def settimeout(self, _t):
+                    pass
+
+                def connect_ex(self, sa):
+                    attempted.append(sa[0])
+                    return errno.ECONNREFUSED
+
+                def close(self):
+                    self.closed = True
+                    closed.append(self)
+
+            with mock.patch.object(socket, 'getaddrinfo', return_value=infos), \
+                    mock.patch.object(socket, 'socket', side_effect=lambda *a, **kw: FailSock()):
+                with self.assertRaises(OSError):
+                    vc.happy_eyeballs_connect(('interleave.example.test', 443), timeout=1.0, delay=0.0)
+            self.assertEqual(attempted, expected)
+            self.assertEqual(len(closed), len(expected))
+            self.assertTrue(all(s.closed for s in closed))
+
+    def test_overall_timeout_closes_inflight_sockets(self):
+        created = []
+
+        class HangingSock:
+            def __init__(self, idx):
+                self.idx = idx
+                self.closed = False
+
+            def fileno(self):
+                return 100 + self.idx
+
+            def setblocking(self, _f):
+                pass
+
+            def settimeout(self, _t):
+                pass
+
+            def connect_ex(self, _sa):
+                return errno.EINPROGRESS
+
+            def close(self):
+                self.closed = True
+
+        def mk_sock(*_a, **_kw):
+            s = HangingSock(len(created))
+            created.append(s)
+            return s
+
+        infos = [
+            (socket.AF_INET6, socket.SOCK_STREAM, socket.IPPROTO_TCP, '', ('2001:db8::1', 443, 0, 0)),
+            (socket.AF_INET, socket.SOCK_STREAM, socket.IPPROTO_TCP, '', ('192.0.2.1', 443)),
+        ]
+        clock = {'t': 0.0}
+
+        def fake_monotonic():
+            clock['t'] += 0.03
+            return clock['t']
+
+        def fake_select(_r, _w, _x, timeout=None):
+            clock['t'] += min(timeout or 0.02, 0.03)
+            return [], [], []
+
+        with mock.patch.object(socket, 'getaddrinfo', return_value=infos), \
+                mock.patch.object(socket, 'socket', side_effect=mk_sock), \
+                mock.patch.object(vc.select, 'select', side_effect=fake_select), \
+                mock.patch.object(vc._systime, 'monotonic', side_effect=fake_monotonic):
+            with self.assertRaises(TimeoutError):
+                vc.happy_eyeballs_connect(('timeout.example.test', 443), timeout=0.08, delay=0.02)
+        self.assertGreaterEqual(len(created), 1)
+        self.assertTrue(all(s.closed for s in created))
+
+    def test_socket_guard_blocks_valun_client_and_github_client(self):
+        from valun import gh as vgh
+        runner = _load_runner()
+        with tempfile.TemporaryDirectory() as td:
+            c = vc.Client(vc.FileStore(os.path.join(td, 'p.json')), 'https://valun.tech')
+            restore = runner.install_socket_guard()
+            try:
+                with self.assertRaises((runner.NetworkBlocked, vc.ValunError)):
+                    c.request('GET', '/pilot/v1/health')
+                gh = vgh.GitHubClient(token=None)
+                with self.assertRaises((runner.NetworkBlocked, vgh.GitHubError)):
+                    gh.request('GET', '/repos/fitzss/valun-open/issues/16')
+            finally:
+                restore()
+
 
 class AcceptPayoutWaitTests(Clocked):
     def test_accept_payout_wait_polls_to_paid_by_transfer(self):

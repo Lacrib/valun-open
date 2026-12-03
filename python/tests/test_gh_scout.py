@@ -232,6 +232,18 @@ class ScoutTests(unittest.TestCase):
             with self.subTest(target=target), mock.patch.object(os, 'lstat', side_effect=lstat):
                 self.assert_error('unsafe_path', dir=str(self.directory))
 
+    def test_macos_bsd_system_root_aliases_are_accepted_only_as_strict_ancestors(self):
+        dir_info = mock.Mock(st_mode=stat.S_IFDIR | 0o755, st_file_attributes=0)
+        lnk_info = mock.Mock(st_mode=stat.S_IFLNK | 0o777, st_file_attributes=0)
+        with mock.patch.object(scout.sys, 'platform', 'darwin'), \
+                mock.patch.object(scout.os, 'lstat', side_effect=lambda p: lnk_info if p == '/var' else dir_info), \
+                mock.patch.object(scout.os.path, 'realpath', side_effect=lambda p: '/private/var' if p == '/var' else p), \
+                mock.patch.object(scout.os.path, 'dirname', side_effect=lambda p: '/' if p == '/var' else ('/var' if p == '/var/folders' else '/')):
+            scout._directory('/var/folders')
+            with self.assertRaises(ValueError) as caught:
+                scout._directory('/var')
+            self.assertEqual(caught.exception.code, 'unsafe_path')
+
     def test_local_symlink_file_is_rejected_when_supported(self):
         self.files(['target.txt'])
         try:

@@ -861,9 +861,18 @@ function jsonArguments(value) {
 }
 
 function portableNumbers(value) {
-  if (typeof value === 'number') return Number.isFinite(value) && Math.abs(value) <= Number.MAX_SAFE_INTEGER;
-  if (Array.isArray(value)) return value.every(portableNumbers);
-  if (isDict(value)) return Object.values(value).every(portableNumbers);
+  const stack = [value];
+  while (stack.length > 0) {
+    const cur = stack.pop();
+    if (typeof cur === 'number') {
+      if (!(Number.isFinite(cur) && Math.abs(cur) <= Number.MAX_SAFE_INTEGER)) return false;
+    } else if (Array.isArray(cur)) {
+      for (let i = 0; i < cur.length; i += 1) stack.push(cur[i]);
+    } else if (isDict(cur)) {
+      const vals = Object.values(cur);
+      for (let i = 0; i < vals.length; i += 1) stack.push(vals[i]);
+    }
+  }
   return true;
 }
 

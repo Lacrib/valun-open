@@ -1,5 +1,5 @@
 // Read-only, filename-only repository scouting; Python valun.gh_scout emits identical reports.
-import {lstatSync, opendirSync} from 'node:fs';
+import {lstatSync, opendirSync, realpathSync} from 'node:fs';
 import {dirname, isAbsolute, join, resolve, sep} from 'node:path';
 import {pathToFileURL} from 'node:url';
 import {cleanText, reportJson} from './gh_doctor.js';
@@ -65,6 +65,12 @@ function fileCollector() {
   };
 }
 
+function isMacosSystemLink(path) {
+  return process.platform === 'darwin'
+    && (path === '/var' || path === '/tmp' || path === '/etc')
+    && realpathSync(path) === '/private' + path;
+}
+
 function checkDirectory(root) {
   const ancestors = [];
   for (let path = root; ; path = dirname(path)) {
@@ -73,7 +79,10 @@ function checkDirectory(root) {
   }
   for (const path of ancestors.reverse()) {
     const stat = lstatSync(path);
-    if (stat.isSymbolicLink()) fail('unsafe_path');
+    if (stat.isSymbolicLink()) {
+      if (path !== root && isMacosSystemLink(path)) continue;
+      fail('unsafe_path');
+    }
     if (!stat.isDirectory()) fail('bad_arguments');
   }
 }

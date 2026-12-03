@@ -65,8 +65,15 @@ def _link(info):
             or bool(getattr(info, 'st_file_attributes', 0) & getattr(stat, 'FILE_ATTRIBUTE_REPARSE_POINT', 0x400)))
 
 
+def _macos_system_link(path):
+    return (sys.platform == 'darwin'
+            and path in ('/var', '/tmp', '/etc')
+            and os.path.realpath(path) == '/private' + path)
+
+
 def _directory(path):
     """Check the root and every ancestor before enumerating a directory."""
+    target = path
     ancestors = []
     while True:
         ancestors.append(path)
@@ -77,6 +84,8 @@ def _directory(path):
     for path in reversed(ancestors):
         info = os.lstat(path)
         if _link(info):
+            if path != target and _macos_system_link(path):
+                continue
             raise _error('unsafe_path')
         if not stat.S_ISDIR(info.st_mode):
             raise _error('bad_arguments')

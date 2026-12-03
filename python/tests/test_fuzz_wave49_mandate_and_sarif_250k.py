@@ -426,17 +426,16 @@ class Wave49Conformance(unittest.TestCase):
             self.assertTrue(result['isError'])
             self.assertEqual(result['structuredContent']['error'], 'invalid_diff')
 
-    def test_known_mcp_numeric_ipv4_base_parity_gap(self):
-        # Release Integrator: JS new URL() refuses this IPv4 spelling with
-        # bad_arguments; Python _Reader currently checks a regex and port only.
-        # This pins the observed discrepancy without changing either runtime.
+    def test_mcp_numeric_ipv4_base_parity_closed(self):
+        # Both JS new URL() and Python _Reader now reject invalid numeric IPv4
+        # base_url spellings with bad_arguments before touching the network.
         def no_network(*args, **kwargs):
             raise AssertionError('an offline diff must not access the network')
         result = dispatch_gitbills_mcp_tool('gitbills_audit_pr', {
             'diff': '--- a/src/main.py\n+++ b/src/main.py\n@@ -1 +1 @@\n-old\n+new\n',
         }, base_url='https://999.999.999.999', now_ms=0, opener=no_network)
-        self.assertFalse(result['isError'])
-        self.assertEqual(result['structuredContent']['verdict'], 'clean')
+        self.assertTrue(result['isError'])
+        self.assertEqual(result['structuredContent']['error'], 'bad_arguments')
 
 
 if __name__ == '__main__':
