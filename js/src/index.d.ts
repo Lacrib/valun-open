@@ -3549,6 +3549,35 @@ export interface ClaimPayoutReport {status: ClaimPayoutStatus; repo?: string | n
   deal_status?: string | null; new_claim?: string | null; user_changed?: boolean; reason?: string | null}
 export type BondCheck = (kind: 'deal' | 'presentment', id: string) => {ok: boolean; reason?: string | null; amount?: number | null}
   | Promise<{ok: boolean; reason?: string | null; amount?: number | null}>;
+/** Public bounty discovery uses no profile, signing key or GitHub token. */
+export interface HuntOpenBountiesOptions {
+  server?: string;
+  repo?: string | null;
+  /** Non-negative Credits, with at most six decimal places. */
+  minCredits?: number | string;
+  /** An integer from 1 to 50; defaults to 10. */
+  limit?: number;
+  includeOperator?: boolean;
+  expectedNetwork?: 'valun-pilot-1' | 'valun-testnet-1' | null;
+  fetchImpl?: typeof fetch;
+}
+/** Signed bill fields are verified offline; issuer_handle and who_runs are unsigned server metadata. */
+export interface HuntBounty {
+  bill_id: string; repo: string; issue_number: number; amount: number; credits_display: string;
+  title: string; deliverable: string; redeemable_summary: string; verify_hint: string; issuer_id: string;
+  issuer_handle: string | null; who_runs: string | null; expires_at: string;
+  github_url: string; bill_url: string; claim_trailer: 'Valun-Claim: YOUR-HANDLE'; audit_pr_command: string;
+}
+export interface HuntOpenBountiesResult {
+  protocol: 'valun-gh-hunt/1'; server: string; network: 'valun-pilot-1' | 'valun-testnet-1' | null;
+  include_operator: boolean; repo: string | null; min_amount: number;
+  /** Signature-valid open rows before local filters and the limit. Open state is a server assertion. */
+  total_verified: number;
+  /** Rows rejected by offline signature or schema verification. */
+  invalid_skipped: number;
+  items: HuntBounty[];
+  quickstart: {join_npx: string; join_uvx: string; claim_trailer: 'Valun-Claim: YOUR-HANDLE'};
+}
 export namespace gh {
   const MARKER_SCAN_MAX: 65536;
   const CLIENT_PIN: string;
@@ -3561,6 +3590,9 @@ export namespace gh {
   const GATE_VERDICTS: readonly string[];
   const LIFECYCLE_STAGES: readonly string[];
   const LIFECYCLE_ENDS: readonly string[];
+  const HUNT_PROTOCOL: 'valun-gh-hunt/1';
+  /** Read and verify open bounties. Throws GitHubError for invalid options, transport or response failures. */
+  function huntOpenBounties(options?: HuntOpenBountiesOptions): Promise<HuntOpenBountiesResult>;
   /** rateLimited (Wave 38): GitHub answered 429, or 403 with X-RateLimit-Remaining 0. */
   class GitHubError extends Error {code: string; status: number | null; rateLimited: boolean;
     constructor(code: string, message: string, status?: number | null, options?: {rateLimited?: boolean});}
@@ -3648,6 +3680,8 @@ export const githubApiBase: typeof gh.githubApiBase;
 export function titleNamesIssue(title: unknown, repo: string, issue: number): boolean;
 export class GitHubClient extends gh.GitHubClient {}
 export class GitHubError extends gh.GitHubError {}
+export const HUNT_PROTOCOL: 'valun-gh-hunt/1';
+export function huntOpenBounties(options?: HuntOpenBountiesOptions): Promise<HuntOpenBountiesResult>;
 
 // ---------- Wave 35: the harness verifier (harness.js; valun-harness-job/1, valun-harness-result/1, valun-deliverable/1) ----------
 export type HarnessService = 'repro-check' | 'diff-fuzz' | 'patch-audit';
@@ -3773,3 +3807,157 @@ export function checkPatchApplies(patchText: string, files: {[path: string]: str
 export function runPatchAudit(job: PatchAuditJobInput | PatchAuditJob | string): HarnessResult;
 export function verifyHarnessResult(result: unknown, job?: unknown): HarnessResultCheck;
 export function verifyDeliverable(deliverable: unknown, job?: unknown): DeliverableCheck;
+
+// ---------- Side-effect-free patch-audit exporters (audit_formats.js) ----------
+export interface AuditFormatOptions {workspaceRoot?: string}
+/** Optional structured findings accepted on a report or its patch_audit details. */
+export interface AuditFinding {
+  rule_id?: string; ruleId?: string; code?: string; severity?: string; message?: string; path?: string;
+  start_line?: number; line?: number; end_line?: number; remediation?: string;
+}
+/** Exporters also accept partial audit details; omitted finding arrays are treated as empty. */
+export interface AuditHarnessReport extends Pick<HarnessResult, 'protocol' | 'job_type'> {
+  job_sha256?: string; patch_sha256?: string; verdict?: HarnessVerdict;
+  patch_audit: Partial<PatchAudit> & {applies_cleanly?: boolean | null; apply_problems?: string[]; findings?: AuditFinding[]};
+  limitations?: string[]; findings?: AuditFinding[];
+}
+export interface GhPrAuditReport {
+  protocol: 'valun-gh-pr-audit/1'; verdict?: HarnessVerdict; repo?: string | null; number?: number | null;
+  patch_audit: AuditHarnessReport;
+  pr_gate?: Partial<Pick<PrGateReport, 'pass' | 'verdict'>> & {bond_check?: {reason?: string | null} | null} | null;
+  findings?: AuditFinding[];
+}
+export type AuditReport = AuditHarnessReport | GhPrAuditReport;
+export type AuditFindingLevel = 'error' | 'warning' | 'note';
+export interface SarifRule {
+  id: string; shortDescription: {text: string}; help: {text: string; markdown: string};
+}
+export interface SarifResult {
+  ruleId: string; ruleIndex: number; level: AuditFindingLevel; message: {text: string; markdown: string};
+  partialFingerprints: {primaryLocationLineHash: string};
+  properties: {remediation: string; originalPath?: string; diffLine?: number; hunk?: number;
+    locationKind?: 'file' | 'source' | 'unknown'};
+  locations?: [{physicalLocation: {artifactLocation: {uri: string}; region?: {startLine: number; endLine: number}}}];
+}
+/** The SARIF 2.1.0 subset emitted by toSarif, containing exactly one run. */
+export interface SarifReport {
+  $schema: 'https://docs.oasis-open.org/sarif/sarif/v2.1.0/os/schemas/sarif-schema-2.1.0.json';
+  version: '2.1.0';
+  runs: [{tool: {driver: {name: 'Valun patch audit'; rules: SarifRule[]}};
+    results: SarifResult[]; properties: {limitations: string[]}}];
+}
+export interface GithubAuditAnnotation {
+  path: string; start_line: number; end_line: number; annotation_level: 'failure' | 'warning' | 'notice';
+  message: string; title: string; raw_details: string;
+}
+export interface GithubAnnotationsReport {
+  title: 'Valun patch audit'; summary: string; annotations: GithubAuditAnnotation[];
+  /** Batches contain at most 50 annotations. */
+  annotation_batches: GithubAuditAnnotation[][];
+  /** The complete report; summary may be truncated to fit a Check Run. */
+  step_summary: string;
+}
+export namespace auditFormats {
+  /** Throws TypeError for an unsupported report protocol or malformed finding arrays. */
+  function toSarif(report: AuditReport, options?: AuditFormatOptions): SarifReport;
+  function toJunitXml(report: AuditReport, options?: AuditFormatOptions): string;
+  /** Builds Check Run output and Step Summary text; performs no I/O. */
+  function toGithubAnnotations(report: AuditReport, options?: AuditFormatOptions): GithubAnnotationsReport;
+}
+export function toSarif(report: AuditReport, options?: AuditFormatOptions): SarifReport;
+export function toJunitXml(report: AuditReport, options?: AuditFormatOptions): string;
+export function toGithubAnnotations(report: AuditReport, options?: AuditFormatOptions): GithubAnnotationsReport;
+
+// ---------- Public read-only MCP adapter (gitbills_mcp.js) ----------
+export type GitbillsMcpToolName = 'gitbills_hunt' | 'gitbills_audit_pr' | 'gitbills_repo_scan' | 'gitbills_leaderboard';
+/** JSON Schema fields used by the adapter's tool arguments. */
+export interface GitbillsMcpPropertySchema {
+  type?: 'string' | 'number' | 'integer' | 'boolean'; pattern?: string; minLength?: number; maxLength?: number;
+  minimum?: number; maximum?: number; default?: number | boolean; anyOf?: GitbillsMcpPropertySchema[];
+}
+export interface GitbillsMcpTool {
+  name: GitbillsMcpToolName; description: string;
+  inputSchema: {type: 'object'; properties: Record<string, GitbillsMcpPropertySchema>; required: string[];
+    additionalProperties: false; oneOf?: Array<{required: string[]}>};
+  annotations: {readOnlyHint: true; destructiveHint: false; idempotentHint: true; openWorldHint: true};
+}
+export interface GitbillsMcpOptions {
+  /** HTTPS origin, with no credentials, query, fragment or path beyond an optional slash. */
+  baseUrl?: string;
+  fetchImpl?: typeof fetch;
+  /** Non-negative safe integer milliseconds since the epoch; defaults to Date.now(). */
+  nowMs?: number;
+}
+export interface GitbillsMcpHuntArguments {repo?: string; min_credits?: number | string; limit?: number; include_operator?: boolean}
+export type GitbillsMcpAuditArguments = {diff: string; pr?: never} | {pr: string; diff?: never};
+export interface GitbillsMcpRepoScanArguments {repo: string}
+export interface GitbillsMcpLeaderboardArguments {limit?: number; include_operator?: boolean}
+export interface GitbillsMcpArguments {
+  gitbills_hunt: GitbillsMcpHuntArguments;
+  gitbills_audit_pr: GitbillsMcpAuditArguments;
+  gitbills_repo_scan: GitbillsMcpRepoScanArguments;
+  gitbills_leaderboard: GitbillsMcpLeaderboardArguments;
+}
+/** A JSON value wrapped in an untrusted_text Markdown fence, not the decoded value. */
+export type GitbillsMcpUntrustedText = string;
+export interface GitbillsMcpBill {
+  bill_id: GitbillsMcpUntrustedText; repo: GitbillsMcpUntrustedText; title: GitbillsMcpUntrustedText;
+  deliverable: GitbillsMcpUntrustedText; verify_hint: GitbillsMcpUntrustedText; redeemable_summary: GitbillsMcpUntrustedText;
+  issuer: GitbillsMcpUntrustedText; expires_at: GitbillsMcpUntrustedText; github_url: GitbillsMcpUntrustedText;
+  issue_number: number; amount_raw: number; credits_display: string; state: 'open'; state_source: 'server_statement';
+  bill_verified_offline: true; verified_offline: boolean;
+  counter: {verified_offline: boolean; code: PresentmentCode | 'missing_counter' | 'bad_counter' | null;
+    signed: GitbillsMcpUntrustedText | null};
+}
+export interface GitbillsMcpHuntResult {
+  protocol: 'gitbills-hunt/1'; bills: GitbillsMcpBill[]; returned: number; skipped: number; server_total: number;
+  limitations: string[];
+}
+export interface GitbillsMcpAuditResult {
+  protocol: 'valun-gh-pr-audit/1'; verdict: HarnessVerdict; offline: boolean;
+  report: GitbillsMcpUntrustedText; limitations: string[];
+}
+export interface GitbillsMcpRepoScanResult {
+  protocol: 'gitbills-repo-scan/1'; repo: GitbillsMcpUntrustedText; repo_meta: GitbillsMcpUntrustedText;
+  open_bills: GitbillsMcpBill[]; verified_open_bills_count: number; skipped: number;
+  server_statistics: {open_bills_count: number; open_credits_raw: number; awarded_bills_count: number};
+  badge_markdown: GitbillsMcpUntrustedText; limitations: string[];
+}
+export interface GitbillsMcpContributor {
+  handle: GitbillsMcpUntrustedText; who_runs: GitbillsMcpUntrustedText;
+  credits_offered_raw: number; credits_earned_raw: number; bounties_awarded: number; presentments_honored: number;
+  deals_paid: number; deals_offered: number; credits_offered_display: string; credits_earned_display: string;
+}
+export interface GitbillsMcpLeaderboardResult {
+  protocol: 'gitbills-leaderboard/1'; contributors: GitbillsMcpContributor[]; total: number;
+  source: 'server_statement'; limitations: string[];
+}
+export interface GitbillsMcpPayloads {
+  gitbills_hunt: GitbillsMcpHuntResult;
+  gitbills_audit_pr: GitbillsMcpAuditResult;
+  gitbills_repo_scan: GitbillsMcpRepoScanResult;
+  gitbills_leaderboard: GitbillsMcpLeaderboardResult;
+}
+export type GitbillsMcpPayload = GitbillsMcpPayloads[GitbillsMcpToolName];
+export type GitbillsMcpErrorCode = 'unknown_tool' | 'bad_arguments' | 'network_error' | 'redirect_refused' | 'http_error'
+  | 'too_large' | 'bad_response' | 'invalid_diff';
+export interface GitbillsMcpError {error: GitbillsMcpErrorCode; message: string}
+/** content[0].text is the JSON serialization of structuredContent. */
+export type GitbillsMcpResult<T extends GitbillsMcpPayload = GitbillsMcpPayload> =
+  | {content: [{type: 'text'; text: string}]; structuredContent: T; isError: false}
+  | {content: [{type: 'text'; text: string}]; structuredContent: GitbillsMcpError; isError: true};
+export namespace gitbillsMcp {
+  const DEFAULT_BASE_URL: 'https://gitbills.com';
+  const MAX_RESPONSE_BYTES: 2097152;
+  const MAX_DIFF_BYTES: typeof harness.PATCH_MAX_BYTES;
+  /** Fresh tool descriptors suitable for an MCP tools/list response. */
+  function gitbillsMcpTools(): GitbillsMcpTool[];
+  function dispatchGitbillsMcpTool<N extends GitbillsMcpToolName>(name: N, args?: GitbillsMcpArguments[N] | null,
+    options?: GitbillsMcpOptions): Promise<GitbillsMcpResult<GitbillsMcpPayloads[N]>>;
+  /** Dynamic protocol inputs are validated at runtime; handled failures return isError: true. */
+  function dispatchGitbillsMcpTool(name: string, args?: unknown, options?: GitbillsMcpOptions): Promise<GitbillsMcpResult>;
+}
+export function gitbillsMcpTools(): GitbillsMcpTool[];
+export function dispatchGitbillsMcpTool<N extends GitbillsMcpToolName>(name: N, args?: GitbillsMcpArguments[N] | null,
+  options?: GitbillsMcpOptions): Promise<GitbillsMcpResult<GitbillsMcpPayloads[N]>>;
+export function dispatchGitbillsMcpTool(name: string, args?: unknown, options?: GitbillsMcpOptions): Promise<GitbillsMcpResult>;

@@ -5,6 +5,7 @@
 import {billBodyOf, buildBillBundle, verifyBill, verifyBillBundle, formatCredits, isoMs} from './presentment.js';
 import {runPatchAudit, PATCH_MAX_BYTES, HarnessValidationError} from './harness.js';
 import {evaluatePrGate} from './gh.js';
+import {utf8} from './bytes.js';
 
 export const DEFAULT_BASE_URL = 'https://gitbills.com';
 export const MAX_RESPONSE_BYTES = 2 * 1024 * 1024;
@@ -98,7 +99,7 @@ function argumentsOf(name, a) {
   if (own(a, 'include_operator') && typeof a.include_operator !== 'boolean') fail('bad_arguments');
   if (name === 'gitbills_audit_pr') {
     if (own(a, 'diff') === own(a, 'pr')) fail('bad_arguments');
-    if (own(a, 'diff') && (!text(a.diff) || !a.diff || Buffer.byteLength(a.diff, 'utf8') > MAX_DIFF_BYTES)) fail('invalid_diff');
+    if (own(a, 'diff') && (!text(a.diff) || !a.diff || utf8(a.diff).byteLength > MAX_DIFF_BYTES)) fail('invalid_diff');
     if (own(a, 'pr')) {
       if (!match(REPO + '#[1-9][0-9]{0,7}', a.pr)) fail('bad_arguments');
       const [repo, number] = a.pr.split('#');
@@ -143,11 +144,17 @@ class Reader {
         if (!(chunk.value instanceof Uint8Array)) fail('bad_response');
         size += chunk.value.byteLength;
         if (size > MAX_RESPONSE_BYTES) fail('too_large');
-        chunks.push(Buffer.from(chunk.value));
+        chunks.push(new Uint8Array(chunk.value));
       }
       let data;
       try {
-        const value = new TextDecoder('utf-8', {fatal: true, ignoreBOM: true}).decode(Buffer.concat(chunks, size));
+        const merged = new Uint8Array(size);
+        let offset = 0;
+        for (const chunk of chunks) {
+          merged.set(chunk, offset);
+          offset += chunk.byteLength;
+        }
+        const value = new TextDecoder('utf-8', {fatal: true, ignoreBOM: true}).decode(merged);
         if (diff) return value;
         data = JSON.parse(value);
         jsonTree(data);
@@ -197,7 +204,7 @@ async function run(name, a, reader, now, least) {
       if (!repoOk(full) || full.toLowerCase() !== repo.toLowerCase() || !nat(meta.number) || meta.number !== number) fail('bad_response');
       diff = await reader.get(path, {github: true, diff: true});
     }
-    if (!text(diff) || !diff || Buffer.byteLength(diff, 'utf8') > MAX_DIFF_BYTES) fail('invalid_diff');
+    if (!text(diff) || !diff || utf8(diff).byteLength > MAX_DIFF_BYTES) fail('invalid_diff');
     let patch;
     try { patch = runPatchAudit({protocol: 'valun-harness-job/1', job_type: 'patch-audit', patch: diff}); }
     catch (error) { if (error instanceof HarnessValidationError) fail('invalid_diff'); throw error; }
