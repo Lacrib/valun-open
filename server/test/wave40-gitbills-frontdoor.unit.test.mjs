@@ -60,7 +60,7 @@ test('Wave 40: gitbills.com, www.gitbills.com, and /gitbills serve CSP-clean Git
     assert.match(res.headers['Content-Type'] ?? '', /^text\/html/);
     assert.match(res.text, /GitBills — Verified Pull Requests Paid in Compute-Backed Bearer Bills/);
     assert.match(res.text, new RegExp(`rel="canonical" href="${expectedCanonical.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}"`));
-    assert.match(res.text, /valun==0\.8\.30/);
+    assert.match(res.text, /valun==0\.8\.31/);
     assert.match(res.text, /accept-payout DEAL_ID --wait/);
     assert.match(res.text, /No crypto wallet, no gas fees, no tokens to buy\./);
     assert.match(res.text, /Signed locally with secp256k1/);

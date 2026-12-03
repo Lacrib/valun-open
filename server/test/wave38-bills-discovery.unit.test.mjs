@@ -291,14 +291,14 @@ test('billClient: GH_SETUP_MIN_CLIENT is a floor for the setup commands; one arg
   // Wave 39: the section also names gh accept-payout --wait (valun 0.8.27), so the floor of all its commands is 0.8.27.
   assert.equal(GH_SETUP_MIN_CLIENT, 'valun==0.8.27');
   assert.equal(BILLS_MIN_CLIENT, 'valun==0.8.21');
-  for (const [client, floor] of [['valun==0.8.25', 'valun==0.8.27'], ['valun==0.8.27', 'valun==0.8.27'], ['valun==0.8.30', 'valun==0.8.30'], ['valun==0.9.0', 'valun==0.9.0'],
+  for (const [client, floor] of [['valun==0.8.25', 'valun==0.8.27'], ['valun==0.8.27', 'valun==0.8.27'], ['valun==0.8.31', 'valun==0.8.31'], ['valun==0.9.0', 'valun==0.9.0'],
     ['valun==1.0.0', 'valun==1.0.0'], ['valun==0.7.2', 'valun==0.8.27'], [undefined, 'valun==0.8.27'], ['valun==0.8', 'valun==0.8.27'], ['nonsense', 'valun==0.8.27']])
     assert.equal(billClient(client, GH_SETUP_MIN_CLIENT), floor, String(client));
   for (const [client, pin] of [['valun==0.8.27', 'valun==0.8.27'], ['valun==0.8.20', 'valun==0.8.21'], [undefined, 'valun==0.8.21']]) assert.equal(billClient(client), pin, String(client));
   assert.equal(D.ghInitCommand(CLIENT), `uvx --from ${billClient(CLIENT, GH_SETUP_MIN_CLIENT)} valun gh init --repo OWNER/REPO`);
   assert.equal(D.ghClaimStatusCommand(CLIENT), `uvx --from ${billClient(CLIENT, GH_SETUP_MIN_CLIENT)} valun gh claim-status --repo OWNER/REPO --issue N`);
   assert.equal(D.ghInitCommand('valun==0.8.25'), 'uvx --from valun==0.8.27 valun gh init --repo OWNER/REPO', 'never a client without the section\'s commands');
-  assert.equal(D.ghClaimStatusCommand('valun==0.8.30'), 'uvx --from valun==0.8.30 valun gh claim-status --repo OWNER/REPO --issue N', 'the pin once it has them');
+  assert.equal(D.ghClaimStatusCommand('valun==0.8.31'), 'uvx --from valun==0.8.31 valun gh claim-status --repo OWNER/REPO --issue N', 'the pin once it has them');
 });
 
 test('/bills and /counters end with "Bring your repository": its three commands, /start and valun-open, strict CSP; none on a local server', () => {

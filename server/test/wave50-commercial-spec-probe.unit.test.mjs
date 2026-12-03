@@ -402,7 +402,7 @@ test('Wave 50 page: standalone branded form, clear offer, default Starter pack a
     assert.match(plain, /private code/i);
     assert.match(plain, /no public (?:GitHub )?issue/i);
     assert.match(plain, /valun-auditor/);
-    assert.match(plain, /valun==0\.8\.30/);
+    assert.match(plain, /valun==0\.8\.31/);
     assert.match(plain, /deterministic[^.]*curl[^.]*JSON[^.]*reproducers/i);
     for (const field of ['target_kind', 'target_url', 'pack', 'invariants'])
       assert.match(html, new RegExp(`name=["']${field}["']`));

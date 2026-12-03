@@ -164,11 +164,11 @@ const ERROR_MESSAGES = Object.freeze({
 });
 
 export function renderGitBillsProbePage({probe = null, error = null, canonicalUrl = 'https://gitbills.com/probe',
-  isGitBillsHost = false, ref = null, client = 'valun==0.8.30'} = {}) {
+  isGitBillsHost = false, ref = null, client = 'valun==0.8.31'} = {}) {
   const path = isGitBillsHost ? '/probe' : '/gitbills/probe', home = isGitBillsHost ? '/' : '/gitbills';
   const canonical = publicLink(canonicalUrl);
   const scout = exact(ref, HANDLE_RE) && safeProbeText(ref) === ref ? ref : '';
-  const pin = exact(client, /^valun==[0-9]+\.[0-9]+\.[0-9]+$/) ? client : 'valun==0.8.30';
+  const pin = exact(client, /^valun==[0-9]+\.[0-9]+\.[0-9]+$/) ? client : 'valun==0.8.31';
   const validProbe = probe && exact(probe.probe_id, PROBE_ID_RE);
   const checkout = validProbe ? publicLink(probe.checkout_url) : null;
   const fulfilled = validProbe && probe.status === 'fulfilled' && exact(probe.fulfillment_deal_id, DEAL_ID_RE);
