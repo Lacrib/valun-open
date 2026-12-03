@@ -5563,6 +5563,20 @@ def _add_wave32(sub):
     mw.add_argument('--json', action='store_true')
 
 
+def _hunt_limit(value):
+    if not re.fullmatch(r'[1-9][0-9]*', value):
+        raise argparse.ArgumentTypeError('limit is a whole number from 1 to 50')
+    return int(value)
+
+
+def _add_hunt(parser):
+    parser.add_argument('--repo', default=None, metavar='OWNER/REPO', help='only verified bills for this repository')
+    parser.add_argument('--min-credits', default='0', help='minimum face value in Credits (default 0: all)')
+    parser.add_argument('--limit', type=_hunt_limit, default=10, help='number of ranked bills to show (1-50, default 10)')
+    parser.add_argument('--exclude-operator', action='store_true', help='leave out operator and team bills')
+    parser.add_argument('--json', action='store_true', help='print the verified bounty report as JSON')
+
+
 def _add_wave33(sub):
     """Wave 33 (0.8.21; WIRE-SPEC sections 1-5): Standing Redemption Counters, presentments, protests, bounty bills,
     `valun gh` and the sandboxed verification harness."""
@@ -5697,6 +5711,8 @@ def _add_wave33(sub):
     g = sub.add_parser('gh', help='GitHub: post bounty bills and awards on issues, the cold pull-request gate, and '
                                   'pull-request audits')
     gs = g.add_subparsers(dest='action', required=True, parser_class=_CommandParser)
+    _add_hunt(gs.add_parser('hunt', help='find ranked, verified open GitBills; no profile needed',
+                           server_help='the public bounty server (default: https://valun.tech)'))
     gb = gs.add_parser('bounty', help='sign and post a bounty bill for a GitHub issue (and comment it there)')
     gb.add_argument('--repo', required=True, metavar='OWNER/REPO')
     gb.add_argument('--issue', type=int, required=True, metavar='N')
@@ -6977,7 +6993,36 @@ def _print_bill_verify(view, chk, online, key_ok):
 def cmd_gh(args):
     return {'bounty': _gh_bounty, 'award': _gh_award, 'gate-pr': _gh_gate, 'payout-claim': _gh_payout,
             'payout-watch': _gh_payout_watch, 'accept-payout': _gh_accept_payout, 'init': _gh_init,
-            'claim-status': _gh_claim_status, 'audit-pr': _gh_audit_pr}[args.action](args)
+            'claim-status': _gh_claim_status, 'audit-pr': _gh_audit_pr, 'hunt': cmd_hunt}[args.action](args)
+
+
+def cmd_hunt(args):
+    """Public discovery only: never read a profile, resolve a token, sign, join, or write anything."""
+    try:
+        report = vgh.hunt_open_bounties(server=args.server if args.server is not None
+                                       else os.environ.get('VALUN_SERVER', vgh.HUNT_SERVER),
+                                       repo=args.repo, min_credits=args.min_credits, limit=args.limit,
+                                       include_operator=not args.exclude_operator)
+    except vgh.GitHubError as error:
+        if args.json:
+            print(_json_text({'protocol': vgh.HUNT_PROTOCOL, 'error': error.code,
+                              'message': vgh._hunt_text(str(error))}, indent=1))
+        else:
+            print(f'valun hunt: {vgh._hunt_text(str(error))}', file=sys.stderr)
+        return 2 if error.code == 'bad_arguments' else 1
+    if args.json:
+        print(_json_text(report, indent=1))
+        return 0
+    if not report['items']:
+        print('No open verified GitBills matched.')
+    for rank, item in enumerate(report['items'], 1):
+        print(f"[{rank}] {item['credits_display']} \u00b7 {item['repo']}#{item['issue_number']} ({item['bill_id']}) \u2014 {item['title']}")
+        print(f"Issue: {item['github_url']}")
+        print(f"Deliverable: {item['deliverable']}")
+    print('1. Join once: ' + report['quickstart']['join_npx'])
+    print('2. Open a PR with ' + report['quickstart']['claim_trailer'])
+    print('3. Collect payout: valun gh accept-payout DEAL_ID --wait')
+    return 0
 
 
 # ---------- valun gh init (Wave 38; WIRE-SPEC-W38 section 2.2) ----------
@@ -7686,6 +7731,8 @@ def main(argv=None):
     p.add_argument('--server', default=None,
                    help="the Valun server URL (default: this profile's, else VALUN_SERVER, else https://valun.tech)")
     sub = p.add_subparsers(dest='cmd', parser_class=_CommandParser)
+    _add_hunt(sub.add_parser('hunt', help='find ranked, verified open GitBills; no profile needed',
+                            server_help='the public bounty server (default: https://valun.tech)'))
     md = sub.add_parser('mandate', help='create, read, verify or revoke an owner-signed mandate')
     mds = md.add_subparsers(dest='action', required=True, parser_class=_CommandParser)
     mc = mds.add_parser('create', help='sign an owner grant and have the agent acknowledge and record it')
@@ -8000,7 +8047,7 @@ def main(argv=None):
                 'forum': cmd_forum, 'permissions': cmd_permissions, 'verify-skill': cmd_verify_skill, 'key': cmd_key,
                 'market': cmd_market, 'counter': cmd_counter, 'present': cmd_present, 'protest': cmd_protest,
                 'accept-presentment': cmd_accept_presentment, 'bill': cmd_bill, 'gh': cmd_gh,
-                'harness': cmd_harness}[args.cmd](args)
+                'harness': cmd_harness, 'hunt': cmd_hunt}[args.cmd](args)
     except ProfileUnreadable as e:      # doctor and status say it themselves; stderr: stdout carries `valun mcp`'s JSON
         print(f'valun {args.cmd}: {_unreadable_text(args, e)}', file=sys.stderr)
         return 1
