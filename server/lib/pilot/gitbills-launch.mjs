@@ -10,7 +10,7 @@ const invalid = message => { throw new PilotError('invalid_field', message, 400)
 const badRef = () => invalid('Use https://github.com/owner/repo/issues/123 or owner/repo#123.');
 const plain = body => body && typeof body === 'object' && !Array.isArray(body)
   && [Object.prototype, null].includes(Object.getPrototypeOf(body));
-const KEYS = ['repo_issue', 'pack', 'deliverable', 'handle'];
+const KEYS = ['repo_issue', 'pack', 'deliverable', 'handle', 'ref'];
 
 export function parseIssueRef(input) {
   if (typeof input !== 'string' || input.length > 200) return badRef();
@@ -94,7 +94,7 @@ const checkoutUrl = (value, orderId) => {
 
 export function createLaunchRequest(pilot, body) {
   if (!plain(body) || Reflect.ownKeys(body).some(key => !KEYS.includes(key)))
-    invalid('launch request accepts only repo_issue, pack, deliverable, and handle');
+    invalid('launch request accepts only repo_issue, pack, deliverable, handle, and ref');
   const ref = parseIssueRef(body.repo_issue);
   if (typeof body.pack !== 'string' || !Object.hasOwn(GITBILLS_PACKS, body.pack))
     invalid('pack must be micro_2, starter_20, or maintainer_50');
@@ -108,13 +108,18 @@ export function createLaunchRequest(pilot, body) {
     deliverable = safeLaunchText(body.deliverable.trim()).trim();
     if (!deliverable) invalid('deliverable must be 1 to 240 characters');
   }
+  if (Object.hasOwn(body, 'ref')) {
+    if (typeof body.ref !== 'string' || !/^[a-z][a-z0-9_-]{2,23}$/.test(body.ref) || body.ref !== body.ref.trim())
+      invalid('ref must be 3 to 24 lowercase letters, digits, underscores or hyphens, starting with a letter');
+    if (body.handle && body.ref === body.handle) invalid('ref cannot match your own handle');
+  }
   const launchId = `vl_${randomBytes(8).toString('hex')}`;
   const stripeKey = {micro_2: 'GITBILLS_STRIPE_MICRO_URL', starter_20: 'GITBILLS_STRIPE_STARTER_URL', maintainer_50: 'GITBILLS_STRIPE_MAINTAINER_URL'}[body.pack];
   const stripe = checkoutUrl(process.env[stripeKey], launchId), lightning = checkoutUrl(process.env.GITBILLS_LN_CHECKOUT_URL, launchId);
   const launch = {launch_id: launchId, status: 'requested', bill_id: null, activated_at: null,
     repo: ref.repo, issue_number: ref.issue_number, repo_issue: ref.repo_issue, issue_url: ref.issue_url,
     pack: body.pack, ...GITBILLS_PACKS[body.pack], sats_per_credit: 500, floor_reserve_sats_per_credit: 100,
-    deliverable, handle: body.handle ?? null, created_at: new Date(pilot.now()).toISOString(),
+    deliverable, handle: body.handle ?? null, referred_by: body.ref ?? null, created_at: new Date(pilot.now()).toISOString(),
     checkout_url: stripe ?? lightning, checkout_mode: stripe ? 'stripe' : lightning ? 'lightning' : 'earn_or_operator_invoice',
     disclosure: 'A launch request reserves no funds and publishes no GitBill until confirmed by the operator. Or run the free self-issued CLI commands below to post an unreserved Maintainer Review bill immediately.'};
   const previous = pilot.s.gitbills_launches;
@@ -136,7 +141,7 @@ export function parseLaunchFormBody(rawText) {
     if (seen.has(key) || !KEYS.includes(key)) invalid('launch request accepts only unique repo_issue, pack, deliverable, and handle fields');
     seen.add(key);
     const trimmed = value.trim();
-    if (!['deliverable', 'handle'].includes(key) || trimmed) body[key] = trimmed;
+    if (!['deliverable', 'handle', 'ref'].includes(key) || trimmed) body[key] = trimmed;
   }
   return body;
 }

@@ -90,7 +90,7 @@ function llms(res, base, prefix = '') {
   assert.ok(res.text.startsWith('# GitBills\n'));
   for (const link of [`${base}/pilot/v1/gitbills/audit-pr?pr=OWNER/REPO%23N`, `${base}/badge/pr/OWNER/REPO/N.svg`,
     `${base}/pilot/v1/bills?state=open&include_operator=1`, `${base}/pilot/v1/counters?state=active&include_operator=1`,
-    `${base}${prefix}/audit`, `${base}${prefix}/topup`, 'https://github.com/fitzss/valun-open/releases/tag/v0.8.29', 'fitzss/valun-open@v0.8.29']) assert.ok(res.text.includes(link), link);
+    `${base}${prefix}/audit`, `${base}${prefix}/topup`, 'https://github.com/fitzss/valun-open/releases/tag/v0.8.30', 'fitzss/valun-open@v0.8.30']) assert.ok(res.text.includes(link), link);
   assert.doesNotMatch(res.text, /Ergo|tERG|nanoERG|test coins/i);
 }
 
@@ -111,8 +111,8 @@ test('Wave 43 llms routes include live operator bills/counters, safe prose, corr
     assert.match(res.text, /present sandbox-exact --service code-review .* --wait/);
     assert.doesNotMatch(res.text, /[\r\u0000\u202e\u200b\u2066\ufe0f]|^## Fake|^# injected|\[click\]|\[link\]|evil\.invalid/m);
     for (const cmd of ['gh audit-pr OWNER/REPO#N', 'gh accept-payout DEAL_ID --wait', 'gh init --repo OWNER/REPO'])
-      assert.ok(res.text.includes(`npx --yes @fitzdoud/valun@0.8.29 ${cmd}`));
-    assert.ok(res.text.includes('uvx --from valun==0.8.29 valun join --sandbox --handle YOUR-HANDLE --operator "YOUR NAME" --approvals none'));
+      assert.ok(res.text.includes(`npx --yes @fitzdoud/valun@0.8.30 ${cmd}`));
+    assert.ok(res.text.includes('uvx --from valun==0.8.30 valun join --sandbox --handle YOUR-HANDLE --operator "YOUR NAME" --approvals none'));
     const head = await w.call('HEAD', url, {host});
     assert.equal(head.status, 200); assert.equal(head.text, '');
     assert.equal(head.headers['Content-Length'], res.headers['Content-Length']);
@@ -135,12 +135,12 @@ test('Wave 43 llms bounded lists/prose, default pin, empty fallback, and encoded
   assert.ok(!text.includes('x'.repeat(161))); assert.ok(!text.includes('y'.repeat(161)));
   assert.doesNotMatch(text, /Ergo|tERG|nanoERG|test coins/i);
   assert.ok(text.includes('https://github.com/%45%72%67%6F/demo/issues/1'));
-  assert.match(text, /uvx --from valun==0\.8\.29/);
+  assert.match(text, /uvx --from valun==0\.8\.30/);
   const empty = world({unavailable: true});
   for (const [url, host, base, prefix] of [['/gitbills/llms.txt', 'valun.tech', 'https://valun.tech', '/gitbills'], ['/llms.txt', 'gitbills.com', 'https://gitbills.com', '']]) {
     const res = await empty.call('GET', url, {host}); llms(res, base, prefix);
     assert.match(res.text, /- None open right now\./); assert.match(res.text, /- None active right now\./);
-    assert.match(res.text, /uvx --from valun==0\.8\.29/);
+    assert.match(res.text, /uvx --from valun==0\.8\.30/);
   }
 });
 
@@ -295,7 +295,7 @@ test('Wave 43 fulfillment is loopback/admin only, durable, idempotent, and visib
     const page = await w.call('GET', url, {host}); cleanPage(page);
     const receipt = /<section class="quote-receipt"[\s\S]*?<\/section>/.exec(page.text)?.[0];
     assert.match(receipt, /<dd>Fulfilled<\/dd>/); assert.ok(receipt.includes(fulfilled.fulfilled_at));
-    for (const run of ['npx --yes @fitzdoud/valun@0.8.29', 'uvx --from valun==0.8.29 valun'])
+    for (const run of ['npx --yes @fitzdoud/valun@0.8.30', 'uvx --from valun==0.8.30 valun'])
       assert.ok(receipt.includes(`${run} gh accept-payout ${DEAL} --wait`));
   }
   const noToken = world({adminTokenHash: null});

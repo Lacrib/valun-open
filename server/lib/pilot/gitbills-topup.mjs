@@ -40,8 +40,8 @@ export function fulfillTopupQuote(pilot, id, body) {
 export function parseTopupFormBody(rawText) {
   const params = new URLSearchParams(rawText), seen = new Set(), body = {};
   for (const [key, value] of params) {
-    if (seen.has(key) || !['pack', 'handle', 'repo_issue'].includes(key))
-      throw new PilotError('invalid_field', 'topup quote accepts only pack, handle, and repo_issue', 400);
+    if (seen.has(key) || !['pack', 'handle', 'repo_issue', 'ref'].includes(key))
+      throw new PilotError('invalid_field', 'topup quote accepts only pack, handle, repo_issue, and ref', 400);
     seen.add(key);
     const trimmed = value.trim();
     if (key === 'pack' || trimmed) body[key] = trimmed;
@@ -66,8 +66,8 @@ const checkoutUrl = (value, orderId) => {
 
 export function createTopupQuote(pilot, body) {
   if (!body || typeof body !== 'object' || Array.isArray(body)
-      || Object.keys(body).some(key => !['pack', 'handle', 'repo_issue'].includes(key)))
-    invalid('topup quote accepts only pack, handle, and repo_issue');
+      || Object.keys(body).some(key => !['pack', 'handle', 'repo_issue', 'ref'].includes(key)))
+    invalid('topup quote accepts only pack, handle, repo_issue, and ref');
   if (typeof body.pack !== 'string' || !Object.hasOwn(GITBILLS_PACKS, body.pack))
     invalid('pack must be micro_2, starter_20, or maintainer_50');
   if (Object.hasOwn(body, 'handle') && (typeof body.handle !== 'string'
@@ -82,6 +82,11 @@ export function createTopupQuote(pilot, body) {
       repoIssue = `${ref.repo}#${ref.pull_number}`;
     } catch { invalid('repo_issue must be owner/repo#number, with number from 1 to 10000000'); }
   }
+  if (Object.hasOwn(body, 'ref')) {
+    if (typeof body.ref !== 'string' || !/^[a-z][a-z0-9_-]{2,23}$/.test(body.ref) || body.ref !== body.ref.trim())
+      invalid('ref must be 3 to 24 lowercase letters, digits, underscores or hyphens, starting with a letter');
+    if (body.handle && body.ref === body.handle) invalid('ref cannot match your own handle');
+  }
   const quoteId = `vq_${randomBytes(8).toString('hex')}`;
   const stripeKey = {micro_2: 'GITBILLS_STRIPE_MICRO_URL', starter_20: 'GITBILLS_STRIPE_STARTER_URL', maintainer_50: 'GITBILLS_STRIPE_MAINTAINER_URL'}[body.pack];
   const stripe = checkoutUrl(process.env[stripeKey], quoteId);
@@ -90,7 +95,7 @@ export function createTopupQuote(pilot, body) {
     quote_id: quoteId,
     status: 'quoted', fulfillment_deal_id: null, fulfilled_at: null,
     pack: body.pack, ...GITBILLS_PACKS[body.pack], sats_per_credit: 500, floor_reserve_sats_per_credit: 100,
-    handle: body.handle ?? null, repo_issue: repoIssue,
+    handle: body.handle ?? null, referred_by: body.ref ?? null, repo_issue: repoIssue,
     created_at: new Date(pilot.now()).toISOString(),
     checkout_url: stripe ?? lightning,
     checkout_mode: stripe ? 'stripe' : lightning ? 'lightning' : 'earn_or_operator_invoice',

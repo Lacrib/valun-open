@@ -237,7 +237,7 @@ test('Wave 45 browser: all host paths redirect to durable receipts and preview p
     assert.ok(form.text.includes('value="acme/demo#42"'));
     const text = decode(form.text);
     for (const phrase of ['$0 Self-Issued Maintainer Counter', '1-Click Sponsored Launch Form', 'counter publish --service "maintainer-review:2:',
-      '--sla-hours 24', 'gh bounty --repo acme/demo --issue 42', '--post-comment', 'npx --yes @fitzdoud/valun@0.8.29', 'uvx --from valun==0.8.29',
+      '--sla-hours 24', 'gh bounty --repo acme/demo --issue 42', '--post-comment', 'npx --yes @fitzdoud/valun@0.8.30', 'uvx --from valun==0.8.30',
       'self-issued and unreserved', 'fitzss/valun-open#15', 'fitzss/valun-open#21']) assert.ok(text.includes(phrase), phrase);
     const submitted = await w.form(new URLSearchParams({...BODY, handle: 'alice-45', deliverable: 'Merged tests'}).toString(), {host, url: base});
     assert.equal(submitted.status, 303, submitted.text);

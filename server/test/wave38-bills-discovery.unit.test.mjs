@@ -291,7 +291,7 @@ test('billClient: GH_SETUP_MIN_CLIENT is a floor for the setup commands; one arg
   // Wave 39: the section also names gh accept-payout --wait (valun 0.8.27), so the floor of all its commands is 0.8.27.
   assert.equal(GH_SETUP_MIN_CLIENT, 'valun==0.8.27');
   assert.equal(BILLS_MIN_CLIENT, 'valun==0.8.21');
-  for (const [client, floor] of [['valun==0.8.25', 'valun==0.8.27'], ['valun==0.8.27', 'valun==0.8.27'], ['valun==0.8.29', 'valun==0.8.29'], ['valun==0.9.0', 'valun==0.9.0'],
+  for (const [client, floor] of [['valun==0.8.25', 'valun==0.8.27'], ['valun==0.8.27', 'valun==0.8.27'], ['valun==0.8.30', 'valun==0.8.30'], ['valun==0.9.0', 'valun==0.9.0'],
     ['valun==1.0.0', 'valun==1.0.0'], ['valun==0.7.2', 'valun==0.8.27'], [undefined, 'valun==0.8.27'], ['valun==0.8', 'valun==0.8.27'], ['nonsense', 'valun==0.8.27']])
     assert.equal(billClient(client, GH_SETUP_MIN_CLIENT), floor, String(client));
   for (const [client, pin] of [['valun==0.8.27', 'valun==0.8.27'], ['valun==0.8.20', 'valun==0.8.21'], [undefined, 'valun==0.8.21']]) assert.equal(billClient(client), pin, String(client));

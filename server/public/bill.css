@@ -124,6 +124,16 @@
 .issue-preview, .launch-receipt { overflow-wrap: anywhere; margin-bottom: 1.4rem; }
 .launch-receipt .facts { font-variant-numeric: tabular-nums; }
 
+/* Checkout CTA: high-contrast action link for Stripe/Lightning checkout continuations */
+.checkout-cta { display: inline-block; padding: 0.65rem 1.2rem; border: 2px solid var(--live); border-radius: 4px; background: var(--live); color: var(--space); font: inherit; font-weight: 500; text-decoration: none; }
+.checkout-cta:hover, .checkout-cta:focus-visible { background: var(--space); color: var(--live); }
+.checkout-cta:focus-visible { outline: 2px solid var(--live); outline-offset: 3px; }
+
+/* Scout adoption callout: conversion section for PR audit → repo onboarding */
+.scout-adopt { border: 1px solid var(--live); border-radius: 4px; padding: 1.2rem; margin: 1rem 0; }
+.scout-adopt h2 { font: 400 1rem/1.4 var(--sans); letter-spacing: 0; text-transform: none; color: var(--line); margin: 0 0 0.6rem; }
+.scout-adopt p { margin: 0.4rem 0; }
+
 /* Repository discovery uses the shared accessible form and live bill list. */
 .bill-card .repo-scan-title { font: 400 clamp(1.3rem, 4vw, 1.8rem)/1.35 var(--sans); letter-spacing: 0; text-transform: none; overflow-wrap: anywhere; }
 .repo-scan-title a { color: var(--line); }

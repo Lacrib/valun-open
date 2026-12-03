@@ -136,7 +136,7 @@ export function buildBountyFeed(pilot, {isGitBillsHost = false, client} = {}) {
   });
   return {protocol: 'gitbills-feed/1', updated_at: iso(now), total_open: listed.total, origin: feedUrl(origin),
     feed_xml_url: feedUrl(`${origin}${prefix}/feed.xml`), feed_json_url: feedUrl(`${origin}/pilot/v1/gitbills/feed`),
-    hunt_command: 'npx --yes @fitzdoud/valun@0.8.29 bills --state open --include-operator', items};
+    hunt_command: 'npx --yes @fitzdoud/valun@0.8.30 bills --state open --include-operator', items};
 }
 
 // XML noncharacters are disallowed even though they are neither controls nor format characters. Escape after

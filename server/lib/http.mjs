@@ -12,10 +12,13 @@ import {renderBillNotFound} from './pilot/bills.mjs';
 import {renderCounterNotFound, notFoundBadge, repoErrorBadge, prAuditErrorBadge, BADGE_TYPE, BADGE_HEADERS} from './pilot/badges.mjs';
 import {renderIndexUnavailable, asGitBillsShell, renderGitBillsAuditPage, renderGitBillsTopupPage, renderGitBillsLlmsTxt, renderGitBillsLeaderboardPage, GITBILLS_ORIGIN} from './pilot/discovery.mjs';
 import {renderGitBillsLaunchPage, renderGitBillsScanPage} from './pilot/discovery.mjs';
-import {renderBountyAtomXml} from './pilot/gitbills-scan.mjs';
+import {renderBountyAtomXml, parseRepoRef} from './pilot/gitbills-scan.mjs';
+import {createCasesAndRoiResponse} from './pilot/gitbills-cases.mjs';
+import {buildGitHubAppManifest} from './pilot/gitbills-github-app.mjs';
+import {OG_HEADERS, OG_TYPE} from './pilot/gitbills-og.mjs';
 import {A2A_PATHS, LOCAL_MCP, CLIENT} from './a2a.mjs';
 import {ON_TESTNET, PUBLIC_ORIGIN, NETWORK} from './pilot/units.mjs';
-import {BUILD_SHA} from './pilot/http.mjs';
+import {BUILD_SHA, gitBillsInstallResponse} from './pilot/http.mjs';
 import {ipKey} from './ipkey.mjs';
 import {STAGING_DOCS, stagingPage} from './staging-docs.mjs';
 import {LOCAL_FILES, localPage} from './local-pages.mjs';
@@ -290,6 +293,17 @@ export function createHandler({service, mcp, cfg, publicDir, pilotRoutes = null,
     const GH = req.method === 'GET' || req.method === 'HEAD';
     const hostName = String(req.headers.host || '').toLowerCase().replace(/:\d+$/, '');
     const isGitBillsHost = GITBILLS_HOSTS.has(hostName);
+    if (GH && (p === '/gitbills/cases' || (p === '/cases' && isGitBillsHost))) {
+      if (pilotRoutes?.gitBillsCasesPage) return pilotRoutes.gitBillsCasesPage(req, res, url, send, clientIp);
+      const r = createCasesAndRoiResponse({format: 'html', query: url.searchParams,
+        pilotOrigin: PUBLIC_ORIGIN, gitbillsHost: GITBILLS_ORIGIN});
+      return send(res, r.status, r.body, HTML, r.headers);
+    }
+    if (GH && (p === '/gitbills/install' || (p === '/install' && isGitBillsHost))) {
+      if (pilotRoutes?.gitBillsInstallPage) return pilotRoutes.gitBillsInstallPage(req, res, url, send, clientIp, {isGitBillsHost});
+      const r = gitBillsInstallResponse(url, {isGitBillsHost});
+      return send(res, r.status, r.body, HTML, r.headers);
+    }
     if (GH && (p === '/gitbills/llms.txt' || (p === '/llms.txt' && !LOCAL && GITBILLS_HOSTS.has(hostName)))) {
       if (pilotRoutes?.gitBillsLlmsTxt) return pilotRoutes.gitBillsLlmsTxt(req, res, send, clientIp, {isGitBillsHost});
       return send(res, 200, renderGitBillsLlmsTxt({total: 0, bills: []}, {total: 0, counters: []}, {isGitBillsHost}), TYPES['.txt'], {'Access-Control-Allow-Origin': '*'});
@@ -379,6 +393,25 @@ export function createHandler({service, mcp, cfg, publicDir, pilotRoutes = null,
       if (h) return h(req, res, url, sendShell, clientIp);
       return sendShell(res, 404, renderIndexUnavailable(p.slice(1)), HTML);
     }
+    if (GH && (lm = /^\/og\/bill\/([^/]{1,64})\.svg$/.exec(p))) {
+      if (pilotRoutes?.billOg) return pilotRoutes.billOg(req, res, lm[1], send, clientIp);
+      return send(res, 404, notFoundBadge('bill'), OG_TYPE, {...OG_HEADERS, 'Cache-Control': 'no-store'});
+    }
+    if (GH && (lm = /^\/og\/repo\/([^/]+\/[^/]+)\.svg$/.exec(p))) {
+      const repoInput = decodeSegment(lm[1]);
+      if (pilotRoutes?.repoOg) return pilotRoutes.repoOg(req, res, repoInput, send, clientIp);
+      let status = 503;
+      try { parseRepoRef(repoInput); } catch (error) {
+        if (error.code !== 'invalid_field') throw error;
+        status = 400;
+      }
+      return send(res, status, repoErrorBadge(), OG_TYPE, {...OG_HEADERS, 'Cache-Control': 'no-store'});
+    }
+    if (GH && (lm = /^\/og\/contributor\/([^/]{1,64})\.svg$/.exec(p))) {
+      const handle = decodeSegment(lm[1]);
+      if (pilotRoutes?.contributorOg) return pilotRoutes.contributorOg(req, res, handle, send, clientIp);
+      return send(res, 404, notFoundBadge('contributor'), OG_TYPE, {...OG_HEADERS, 'Cache-Control': 'no-store'});
+    }
     // The SVG badges of a bill and of a counter (lib/pilot/badges.mjs, Wave 34), for a README: their own CSP (BADGE_HEADERS).
     if (GH && (lm = /^\/badge\/repo\/([^/]+\/[^/]+)\.svg$/.exec(p))) {
       if (pilotRoutes?.repoBadge) return pilotRoutes.repoBadge(req, res, decodeSegment(lm[1]), send, clientIp);
@@ -424,6 +457,14 @@ export function createHandler({service, mcp, cfg, publicDir, pilotRoutes = null,
     // A local server has neither (LOCAL_NO_MCP, LOCAL_NO_DESK): nothing reaches the desk's service or MCP tools there.
     if (LOCAL && (p === '/mcp' || p.startsWith('/api/'))) return send(res, 404, p === '/mcp' ? LOCAL_NO_MCP : LOCAL_NO_DESK);
     if (p === '/mcp') return mcpEndpoint(req, res);
+    if (!pilotRoutes && GH && p === '/pilot/v1/gitbills/cases') {
+      const r = createCasesAndRoiResponse({format: 'json', query: url.searchParams,
+        pilotOrigin: PUBLIC_ORIGIN, gitbillsHost: GITBILLS_ORIGIN});
+      return send(res, r.status, r.body, r.headers['Content-Type'], {...r.headers, 'Access-Control-Allow-Origin': '*'});
+    }
+    if (!pilotRoutes && GH && p === '/pilot/v1/gitbills/github-app-manifest')
+      return send(res, 200, buildGitHubAppManifest({origin: isGitBillsHost ? GITBILLS_ORIGIN : PUBLIC_ORIGIN}),
+        undefined, {'Cache-Control': 'public, max-age=60', 'Access-Control-Allow-Origin': '*'});
     if (!pilotRoutes && GH && (p === '/pilot/v1/gitbills/repo-scan' || p === '/pilot/v1/gitbills/feed'))
       return send(res, 503, {error: 'github_unavailable', message: 'GitBills discovery is temporarily unavailable.'}, undefined,
         {'Access-Control-Allow-Origin': '*', 'Cache-Control': 'no-store'});
@@ -457,9 +498,8 @@ export function createHandler({service, mcp, cfg, publicDir, pilotRoutes = null,
 
   // Fix inbox #106: a public read of the network (a GET under /pilot/v1/ with no token) may be read from any origin, its
   // error answers too (a 404, a 429, a 503 with retry_after_ms): a profile page or a badge on another site needs no
-  // proxy. A request that carries a token never gets the header, and a script on another origin cannot add one without
-  // a preflight, which this server never grants. A HEAD gets the headers its GET gets (fix inbox #142). null: no CORS
-  // header.
+  // proxy. Public GitBills tools also get the header when a token is supplied: they never authenticate it. Other
+  // token-bearing reads do not get CORS. A HEAD gets the headers its GET gets (fix inbox #142). null: no CORS header.
   function publicRead(req) {
     let p = '';
     try { p = new URL(req.url, 'http://x').pathname; } catch { return null; }
@@ -467,7 +507,8 @@ export function createHandler({service, mcp, cfg, publicDir, pilotRoutes = null,
     return (req.method === 'GET' || req.method === 'HEAD')
       && (!req.headers.authorization || p === '/pilot/v1/gitbills/leaderboard' || p === '/pilot/v1/gitbills/audit-pr' || p.startsWith('/pilot/v1/gitbills/topup-quote/')
         || p === '/pilot/v1/gitbills/launch-issue' || p.startsWith('/pilot/v1/gitbills/launch-request/')
-        || p === '/pilot/v1/gitbills/repo-scan' || p === '/pilot/v1/gitbills/feed')
+        || p === '/pilot/v1/gitbills/repo-scan' || p === '/pilot/v1/gitbills/feed'
+        || p === '/pilot/v1/gitbills/cases' || p === '/pilot/v1/gitbills/github-app-manifest')
       && p.startsWith('/pilot/v1/') ? {'Access-Control-Allow-Origin': '*'} : null;
   }
 

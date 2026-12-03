@@ -31,7 +31,7 @@ import {attestCard} from './card.mjs';
 // Wave 33: Redemption Counters, presentments and their protests, and git-native bounty bills (WIRE-SPEC sections 1 to 3).
 import {counterStatements, presentmentStatements, counterPublish, counterWithdraw, counterRead, presentableOrigins, presentmentOpen, presentmentProtest, presentmentGet, presentmentList,
   parsePresentmentQuery, PRESENTMENT_ID_RE} from './presentment.mjs';
-import {billStatements, billPost, billAward, billWithdraw, billGet, billList, billView, parseBillQuery, renderBillPage, renderBillNotFound, BILL_ID_RE} from './bills.mjs';
+import {billStatements, billPost, billAward, billWithdraw, billGet, billList, billView, billHash, BILL_FIELDS, parseBillQuery, renderBillPage, renderBillNotFound, BILL_ID_RE} from './bills.mjs';
 import {renderCounterPage, renderCounterNotFound, billBadge, counterBadge, contributorBadge, repoBadge, repoErrorBadge, prAuditBadge, prAuditErrorBadge, notFoundBadge, agentCounterSummary, BADGE_TYPE, BADGE_HEADERS} from './badges.mjs';
 // Wave 35: the discovery indexes, GET /counters (JSON) and the pages GET /bills and GET /counters.
 import {parseCounterListQuery, counterList, renderBillsIndexPage, renderCountersIndexPage, renderGitBillsLandingPage, renderGitBillsLlmsTxt, renderGitBillsAuditPage, renderGitBillsTopupPage, renderGitBillsLeaderboardPage, GITBILLS_ORIGIN, renderIndexQueryError} from './discovery.mjs';
@@ -42,6 +42,40 @@ import {parseIssueRef, fetchPublicIssuePreview, createLaunchRequest, getLaunchRe
 import {renderGitBillsLaunchPage, renderGitBillsScanPage} from './discovery.mjs';
 import {parseRepoRef, fetchPublicRepoMeta, repoBillSummary, buildRepoScan, buildBountyFeed, renderBountyAtomXml} from './gitbills-scan.mjs';
 import {verifyStripeWebhook, verifyBtcpayWebhook, recordVerifiedPayment} from './gitbills-webhooks.mjs';
+import {createCasesAndRoiResponse} from './gitbills-cases.mjs';
+import {buildGitHubAppManifest, renderGitHubAppInstallPage} from './gitbills-github-app.mjs';
+import {renderBillOgSvg, renderRepoOgSvg, renderContributorOgSvg, ogHeaders, OG_HEADERS, OG_TYPE} from './gitbills-og.mjs';
+import {verifyStatementOffline} from './mandates.mjs';
+
+// Shared by the live pilot and the stateless fallback: onboarding needs no tracker.
+const INSTALL_HEADERS = Object.freeze({
+  'Content-Type': 'text/html; charset=utf-8',
+  'Content-Security-Policy': "default-src 'none'; base-uri 'none'; form-action https://github.com; frame-ancestors 'none'",
+  'X-Content-Type-Options': 'nosniff', 'Referrer-Policy': 'no-referrer', 'Cache-Control': 'no-store',
+});
+export function gitBillsInstallResponse(url, {isGitBillsHost = false} = {}) {
+  try {
+    if (url.searchParams.getAll('state').length > 1)
+      throw new PilotError('invalid_field', 'Use one state parameter.', 400);
+    const state = url.searchParams.has('state') ? url.searchParams.get('state') : undefined;
+    return {status: 200, headers: INSTALL_HEADERS, body: renderGitHubAppInstallPage({
+      origin: isGitBillsHost ? GITBILLS_ORIGIN : PUBLIC_ORIGIN, ...(state !== undefined ? {state} : {}),
+    })};
+  } catch (error) {
+    if (error.code !== 'invalid_field' || error.status !== 400) throw error;
+    return {status: 400, headers: INSTALL_HEADERS,
+      body: '<!doctype html><html lang="en"><head><meta charset="utf-8"><title>Invalid install request</title></head><body><main><h1>Invalid install request</h1><p>Use one state parameter containing 16 to 128 URL-safe letters, digits, underscores or hyphens.</p></main></body></html>'};
+  }
+}
+
+// Verify the signed public fields and posting statement locally, without a signer
+// process or tracker read. A stored hash/signature alone is not proof of validity.
+function verifyBill(view) {
+  const body = Object.fromEntries(BILL_FIELDS.map(key => [key, view[key]]));
+  const hash = billHash(body);
+  return {ok: hash === view.bill_hash
+    && verifyStatementOffline(view.issuer?.pubkey, billStatements.post(hash), view.signature)};
+}
 
 // The source text of each statement template, as /info publishes it (OQ-18).
 const sources = o => Object.fromEntries(Object.entries(o).map(([k, f]) => [k, f.toString().replace(/\s+/g, ' ')]));
@@ -296,8 +330,8 @@ export function createPilotRoutes({pilot, cfg, adminTokenHash = null}) {
   // Browser scans and agent reads share the metadata cache and the 12-per-minute address budget.
   // Local saves invalidate bill summaries, while GitHub metadata remains cached for 60 seconds.
   const repoMetas = new Map(), repoMetaHits = new Map();
-  const repoScanInput = url => {
-    if ([...url.searchParams.keys()].some(key => key !== 'repo') || url.searchParams.getAll('repo').length > 1)
+  const repoScanInput = (url, {allowRef = false} = {}) => {
+    if ([...url.searchParams.keys()].some(key => key !== 'repo' && !(allowRef && key === 'ref')) || url.searchParams.getAll('repo').length > 1)
       throw new PilotError('invalid_field', 'Use one repo parameter with https://github.com/owner/repo or owner/repo.', 400);
     return url.searchParams.get('repo');
   };
@@ -568,6 +602,17 @@ export function createPilotRoutes({pilot, cfg, adminTokenHash = null}) {
     // A local server's writes come from its own clients (localWriteRefusal), checked before any budget is spent.
     const refused = LOCAL && !R ? localWriteRefusal(req) : null;
     if (refused) throw refused;
+    if (R && p === '/gitbills/cases') {
+      readBudget(req, clientIp);
+      const r = createCasesAndRoiResponse({format: 'json', query: url.searchParams,
+        pilotOrigin: PUBLIC_ORIGIN, gitbillsHost: GITBILLS_ORIGIN});
+      return send(res, r.status, r.body, r.headers['Content-Type'], {...r.headers, 'Access-Control-Allow-Origin': '*'});
+    }
+    if (R && p === '/gitbills/github-app-manifest') {
+      readBudget(req, clientIp);
+      return send(res, 200, buildGitHubAppManifest({origin: gitBillsHost(req) ? GITBILLS_ORIGIN : PUBLIC_ORIGIN}),
+        undefined, {'Cache-Control': 'public, max-age=60', 'Access-Control-Allow-Origin': '*'});
+    }
     const ip = clientIp(req);
     if (!R && (wait = limited(`ip:${ip}`, ipWritesPerMinute))) throw rateLimited(wait, {kind: 'writes', per: 'address', max: ipWritesPerMinute});
     // Every read counts against a per-IP read budget, whatever Authorization header it carries: public routes are
@@ -1478,6 +1523,17 @@ export function createPilotRoutes({pilot, cfg, adminTokenHash = null}) {
     });
     return send(res, r.status, r.body, HTML);
   };
+  handle.gitBillsCasesPage = async (req, res, url, send, clientIp) => {
+    readBudget(req, clientIp);
+    const r = createCasesAndRoiResponse({format: 'html', query: url.searchParams,
+      pilotOrigin: PUBLIC_ORIGIN, gitbillsHost: GITBILLS_ORIGIN});
+    return send(res, r.status, r.body, HTML, r.headers);
+  };
+  handle.gitBillsInstallPage = async (req, res, url, send, clientIp, {isGitBillsHost = false} = {}) => {
+    readBudget(req, clientIp);
+    const r = gitBillsInstallResponse(url, {isGitBillsHost});
+    return send(res, r.status, r.body, HTML, r.headers);
+  };
   handle.gitBillsAuditPage = async (req, res, url, send, clientIp, {isGitBillsHost = false} = {}) => {
     const pr = url.searchParams.get('pr') ?? '';
     const auditUrl = isGitBillsHost ? `${GITBILLS_ORIGIN}/audit` : `${PUBLIC_ORIGIN}/gitbills/audit`;
@@ -1485,10 +1541,10 @@ export function createPilotRoutes({pilot, cfg, adminTokenHash = null}) {
       readBudget(req, clientIp);
       const audit = url.searchParams.has('pr') ? await cachedPrAudit(req, clientIp, pr) : null;
       const canonicalUrl = `${auditUrl}${audit ? `?pr=${encodeURIComponent(`${audit.repo}#${audit.pull_number}`)}` : ''}`;
-      return send(res, 200, renderGitBillsAuditPage(audit, {pr, canonicalUrl, isGitBillsHost}), HTML);
+      return send(res, 200, renderGitBillsAuditPage(audit, {pr, canonicalUrl, isGitBillsHost, ref: url.searchParams.get('ref') ?? null}), HTML);
     } catch (error) {
       if (!(error instanceof PilotError)) throw error;
-      return send(res, error.status, renderGitBillsAuditPage(null, {error, canonicalUrl: auditUrl, isGitBillsHost}), HTML,
+      return send(res, error.status, renderGitBillsAuditPage(null, {error, canonicalUrl: auditUrl, isGitBillsHost, ref: url.searchParams.get('ref') ?? null}), HTML,
         error.status === 429 ? {'Retry-After': String(Math.ceil((error.extra?.retry_after_ms ?? 60_000) / 1000))} : {});
     }
   };
@@ -1496,13 +1552,13 @@ export function createPilotRoutes({pilot, cfg, adminTokenHash = null}) {
     const canonicalUrl = isGitBillsHost ? `${GITBILLS_ORIGIN}/scan` : `${PUBLIC_ORIGIN}/gitbills/scan`;
     try {
       readBudget(req, clientIp);
-      const input = repoScanInput(url);
+      const input = repoScanInput(url, {allowRef: true});
       const repoMeta = input !== null ? await cachedRepoMeta(req, clientIp, input) : null;
       const scan = repoMeta ? buildRepoScan(pilot, repoMeta.repo, {repoMeta}) : null;
-      return send(res, 200, renderGitBillsScanPage({scan, isGitBillsHost, canonicalUrl, client: CLIENT}), HTML);
+      return send(res, 200, renderGitBillsScanPage({scan, isGitBillsHost, canonicalUrl, client: CLIENT, ref: url.searchParams.get('ref') ?? null}), HTML);
     } catch (error) {
       if (!(error instanceof PilotError)) throw error;
-      return send(res, error.status, renderGitBillsScanPage({error, isGitBillsHost, canonicalUrl, client: CLIENT}), HTML,
+      return send(res, error.status, renderGitBillsScanPage({error, isGitBillsHost, canonicalUrl, client: CLIENT, ref: url.searchParams.get('ref') ?? null}), HTML,
         error.status === 429 ? {'Retry-After': String(Math.ceil((error.extra?.retry_after_ms ?? 60_000) / 1000))} : {});
     }
   };
@@ -1528,10 +1584,10 @@ export function createPilotRoutes({pilot, cfg, adminTokenHash = null}) {
       readBudget(req, clientIp);
       const launch = url.searchParams.has('id') ? getLaunchRequest(pilot, url.searchParams.get('id')) : null;
       const preview = url.searchParams.has('issue') ? await cachedIssuePreview(req, clientIp, url.searchParams.get('issue')) : null;
-      return send(res, 200, renderGitBillsLaunchPage({launch, preview, isGitBillsHost, canonicalUrl, client: CLIENT}), HTML);
+      return send(res, 200, renderGitBillsLaunchPage({launch, preview, isGitBillsHost, canonicalUrl, client: CLIENT, ref: url.searchParams.get('ref') ?? null}), HTML);
     } catch (error) {
       if (!(error instanceof PilotError)) throw error;
-      return send(res, error.status, renderGitBillsLaunchPage({error, isGitBillsHost, canonicalUrl}), HTML,
+      return send(res, error.status, renderGitBillsLaunchPage({error, isGitBillsHost, canonicalUrl, ref: url.searchParams.get('ref') ?? null}), HTML,
         error.status === 429 ? {'Retry-After': String(Math.ceil((error.extra?.retry_after_ms ?? 60_000) / 1000))} : {});
     }
   };
@@ -1540,11 +1596,11 @@ export function createPilotRoutes({pilot, cfg, adminTokenHash = null}) {
     try {
       readBudget(req, clientIp);
       const quote = url.searchParams.has('quote') ? getTopupQuote(pilot, url.searchParams.get('quote') ?? '') : null;
-      return send(res, 200, renderGitBillsTopupPage({quote, isGitBillsHost, canonicalUrl}), HTML);
+      return send(res, 200, renderGitBillsTopupPage({quote, isGitBillsHost, canonicalUrl, ref: url.searchParams.get('ref') ?? null}), HTML);
     } catch (error) {
       if (!(error instanceof PilotError)) throw error;
       const shown = error.code === 'not_found' ? new PilotError('not_found', 'Quote not found.', 404) : error;
-      return send(res, shown.status, renderGitBillsTopupPage({error: shown, isGitBillsHost, canonicalUrl}), HTML,
+      return send(res, shown.status, renderGitBillsTopupPage({error: shown, isGitBillsHost, canonicalUrl, ref: url.searchParams.get('ref') ?? null}), HTML,
         shown.status === 429 ? {'Retry-After': String(Math.ceil((shown.extra?.retry_after_ms ?? 60_000) / 1000))} : {});
     }
   };
@@ -1649,6 +1705,70 @@ export function createPilotRoutes({pilot, cfg, adminTokenHash = null}) {
       const headers = error.status === 404 ? BADGE_HEADERS : {...BADGE_HEADERS, 'Cache-Control': 'no-store',
         ...(error.status === 429 ? {'Retry-After': String(Math.ceil((error.extra?.retry_after_ms ?? 60_000) / 1000))} : {})};
       return send(res, error.status, prAuditErrorBadge(error.code), BADGE_TYPE, headers);
+    }
+  };
+  // Social cards share the public generation cache. Cache hits precede the read
+  // budget, including conditional reads from crawlers sharing a proxy address.
+  const sendOg = (req, res, svg, send) => {
+    const headers = {...ogHeaders(svg), 'Cache-Control': 'public, max-age=60'};
+    const unchanged = String(req.headers['if-none-match'] ?? '').split(',')
+      .some(tag => tag.trim() === '*' || tag.trim().replace(/^W\//, '') === headers.ETag);
+    return send(res, unchanged ? 304 : 200, unchanged ? null : svg, OG_TYPE, headers);
+  };
+  const sendOgError = (res, status, svg, send, error = null) => send(res, status, svg, OG_TYPE,
+    {...OG_HEADERS, 'Cache-Control': 'no-store', ...(status === 429
+      ? {'Retry-After': String(Math.ceil((error?.extra?.retry_after_ms ?? 60_000) / 1000))} : {})});
+  handle.billOg = async (req, res, id, send, clientIp) => {
+    try {
+      const key = `bill-og:${id}`, hit = cachedHit(key);
+      if (hit) return sendOg(req, res, (await hit).body, send);
+      readBudget(req, clientIp);
+      const all = pilot.s.bills || {}, b = BILL_ID_RE.test(id) && Object.hasOwn(all, id) ? all[id] : null;
+      if (!b) return sendOgError(res, 404, notFoundBadge('bill'), send);
+      const r = await cachedRead(key, async () => {
+        // Older states may lack optional counter maps; view helpers initialize
+        // those on a shallow facade so a crawler cannot change the pilot state.
+        const publicPilot = Object.create(pilot);
+        Object.defineProperty(publicPilot, 's', {value: {...pilot.s}});
+        const view = billView(publicPilot, b, pilot.now(), {client: CLIENT});
+        return {status: 200, body: renderBillOgSvg({...view, signature_verified: verifyBill(view).ok})};
+      });
+      return sendOg(req, res, r.body, send);
+    } catch (error) {
+      if (!(error instanceof PilotError)) throw error;
+      return sendOgError(res, error.status, notFoundBadge('bill'), send, error);
+    }
+  };
+  handle.repoOg = async (req, res, repoInput, send, clientIp) => {
+    try {
+      let ref;
+      try { ref = parseRepoRef(repoInput); } catch (error) {
+        if (!(error instanceof PilotError) || error.code !== 'invalid_field') throw error;
+        readBudget(req, clientIp);
+        return sendOgError(res, 400, repoErrorBadge(), send);
+      }
+      const key = `repo-og:${ref.repo}`, hit = cachedHit(key);
+      if (hit) return sendOg(req, res, (await hit).body, send);
+      readBudget(req, clientIp);
+      const r = await cachedRead(key, async () => ({status: 200, body: renderRepoOgSvg(buildRepoScan(pilot, ref.repo))}));
+      return sendOg(req, res, r.body, send);
+    } catch (error) {
+      if (!(error instanceof PilotError)) throw error;
+      return sendOgError(res, error.status, repoErrorBadge(), send, error);
+    }
+  };
+  handle.contributorOg = async (req, res, name, send, clientIp) => {
+    try {
+      const handle = String(name || '').toLowerCase(), key = `contributor-og:${handle}`, hit = cachedHit(key);
+      if (hit) return sendOg(req, res, (await hit).body, send);
+      readBudget(req, clientIp);
+      const summary = contributorSummary(pilot, handle);
+      if (!summary) return sendOgError(res, 404, notFoundBadge('contributor'), send);
+      const r = await cachedRead(key, async () => ({status: 200, body: renderContributorOgSvg(summary)}));
+      return sendOg(req, res, r.body, send);
+    } catch (error) {
+      if (!(error instanceof PilotError)) throw error;
+      return sendOgError(res, error.status, notFoundBadge('contributor'), send, error);
     }
   };
   // The badges (GET /badge/bill/<id>.svg and GET /badge/counter/<handle>.svg, lib/http.mjs; lib/pilot/badges.mjs): SVG

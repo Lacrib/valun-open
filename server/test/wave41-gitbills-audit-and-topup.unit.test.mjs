@@ -131,7 +131,7 @@ test('Wave 41 PR refs: schemes, credentials, host tricks, route tricks and inval
 });
 
 test('Wave 41 audit: a complete tested diff is deterministic and carries review metadata', () => {
-  const meta = {...META, checked_at: new Date(T0).toISOString(), clientPin: 'valun==0.8.29'};
+  const meta = {...META, checked_at: new Date(T0).toISOString(), clientPin: 'valun==0.8.30'};
   const receipt = auditPrDiff(CLEAN, meta);
   assert.deepEqual(receipt, auditPrDiff(CLEAN, meta));
   assert.equal(receipt.verdict, 'clean');
@@ -295,8 +295,8 @@ test('Wave 41 audit: pathological long paths and malformed lines produce bounded
 test('Wave 41 audit: newline-suffixed client pins fall back before entering deep-audit commands', () => {
   for (const clientPin of ['valun==0.8.99\n', 'valun==0.8.99\r\n']) {
     const receipt = auditPrDiff(CLEAN, {...META, clientPin});
-    assert.match(receipt.deep_audit_npx, /@fitzdoud\/valun@0\.8\.29 /);
-    assert.match(receipt.deep_audit_uvx, /--from valun==0\.8\.29 /);
+    assert.match(receipt.deep_audit_npx, /@fitzdoud\/valun@0\.8\.30 /);
+    assert.match(receipt.deep_audit_uvx, /--from valun==0\.8\.30 /);
     for (const command of [receipt.deep_audit_npx, receipt.deep_audit_uvx]) assert.doesNotMatch(command, /0\.8\.99|[\r\n]/);
   }
 });
@@ -393,7 +393,7 @@ test('Wave 41 public receipts: JSON and HTML share a normalized 60-second cache'
   const page = await w.call('GET', auditUrl('https://github.com/Acme/DEMO/pull/42', true));
   cleanPage(page);
   assert.match(page.text, /acme\/demo/);
-  assert.match(page.text, /valun==0\.8\.29/);
+  assert.match(page.text, /valun==0\.8\.30/);
   assert.equal(w.upstream.calls.length, 2, 'API and page use one normalized cache entry');
   w.clock.t += 59999;
   assert.equal((await w.call('GET', auditUrl('ACME/demo#42'))).status, 200);

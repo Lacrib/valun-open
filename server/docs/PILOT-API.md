@@ -3795,7 +3795,7 @@ remain unchanged. `HEAD` returns the same headers without a body. The GitBills d
 starts with `# GitBills`, is `text/plain; charset=utf-8`, and permits public reads with
 `Access-Control-Allow-Origin: *`. It lists up to 25 open bills and 25 active counters,
 including operator issuers, public audit/badge APIs, the Marketplace Action, and client
-0.8.29 quickstart commands. Dynamic prose is flattened, stripped of unsafe invisible and
+0.8.30 quickstart commands. Dynamic prose is flattened, stripped of unsafe invisible and
 Markdown link syntax, and limited to 160 characters. The document contains no chain jargon.
 Both host variants use separate public read cache entries, invalidated by saved state;
 every request, including a cache hit, consumes the per-address read budget (`429 rate_limited`).
@@ -3828,7 +3828,7 @@ same receipt without rewriting state or its timestamp. Failed saves restore the 
 quote array. Legacy quote reads normalize these fields without writing. The public quote
 lookup and `/topup?quote={vq}` (or `/gitbills/topup?quote={vq}`) display the durable receipt;
 fulfilled receipts include both npx and uvx `gh accept-payout {vd} --wait` commands pinned
-to 0.8.29. Fulfillment records an existing deal; it does not itself mint credits or verify
+to 0.8.30. Fulfillment records an existing deal; it does not itself mint credits or verify
 an external payment.
 
 ## Wave 44: Impulse Pack, contributor leaderboard, and reputation badges
@@ -4004,7 +4004,7 @@ and requests carrying an Authorization header. If the pilot is unavailable, both
   `redeemable_summary`, `issuer_handle`, `who_runs`, `posted_at`, `expires_at`,
   `bill_url`, `github_url`, `badge_svg_url`, and `claim_trailer: "Valun-Claim: YOUR-HANDLE"`.
   The hunting command is
-  `npx --yes @fitzdoud/valun@0.8.29 bills --state open --include-operator`.
+  `npx --yes @fitzdoud/valun@0.8.30 bills --state open --include-operator`.
 
 `GET` / `HEAD /gitbills/feed.xml` (also `/feed.xml` on the branded hosts) returns the same
 newest open bounties as Atom 1.0, with `application/atom+xml; charset=utf-8` and CORS `*`.
@@ -4029,6 +4029,105 @@ proxy can reuse them. A pilot save invalidates the cache. README example:
 The generated GitBills navigation and discovery text link the scanner, Atom feed, and
 both API endpoints. Descriptive strings redact secrets, controls and chain terminology;
 JSON reference escapes preserve repository identity without exposing raw chain terms.
+
+## Wave 49: GitBills cases, GitHub App onboarding and social cards
+
+Every route in this section supports `GET` and `HEAD`; `HEAD` returns the same status
+and headers as `GET`, without a response body. The two JSON endpoints are public and
+return `Access-Control-Allow-Origin: *`, including for requests carrying an
+`Authorization` header.
+
+### Cases and maintainer ROI
+
+`/gitbills/cases` serves the HTML page on every host. `/cases` serves the same page on
+`gitbills.com` and `www.gitbills.com`. The JSON endpoint is
+`/pilot/v1/gitbills/cases` (relative API route `/gitbills/cases`), returning
+`{protocol: "gitbills-cases/1", catalog, roi}`. Both forms use the pure validation and
+rendering helpers in `lib/pilot/gitbills-cases.mjs` and accept only these optional
+query parameters:
+
+| Parameter | Meaning | Default | Allowed range |
+|---|---|---|---|
+| `prs` | Monthly pull requests | 40 | Whole number, 0 to 1,000,000 |
+| `slop` | Percentage of low-quality pull requests | 50 | 0 to 100 |
+| `rate` | Value of maintainer time, USD per hour | 120 | 0 to 100,000 |
+| `minutes` | Review minutes per pull request | 15 | 0 to 1,440 |
+| `bounties` | Planned monthly bounties | 1 | Whole number, 0 to 1,000,000 |
+
+Values use unsigned base-10 notation without whitespace, leading zeroes, signs or
+exponents. `slop`, `rate` and `minutes` allow up to two decimal places. Unknown keys,
+duplicate keys and invalid values return `400 invalid_query` without reflecting the
+submitted query. The JSON validation response is
+`{protocol: "gitbills-cases/1", error: {code: "invalid_query", message: "..."}}`;
+HTML uses a fixed error page. Cases responses use `Cache-Control: no-store`,
+`X-Content-Type-Options: nosniff`, `Referrer-Policy: no-referrer`, and the helper's
+strict CSP, which blocks scripts and connections, permits only same-origin styles,
+images, fonts and form submissions, and sets `base-uri 'none'` and
+`frame-ancestors 'none'`.
+
+The calculator values potentially avoided review time; this is a scenario estimate,
+not cash income or measured customer savings. The catalog keeps offers, awards,
+note issuance and counter redemption distinct. Without curated records,
+`case_studies` is empty and `catalog_status` is `awaiting_verified_case_records`.
+These reads use the existing per-address read budget while the pilot is active.
+With no pilot, both HTML and JSON still render from the pure helpers; neither route
+fetches evidence, writes records or calls GitHub.
+
+### GitHub App install page and manifest
+
+`/gitbills/install` serves the onboarding form on every host. `/install` serves it
+on `gitbills.com` and `www.gitbills.com`. The form posts a generated GitHub App
+manifest to `https://github.com/settings/apps/new`. Its optional `state` query value
+must be a single 16 to 128 character token containing only ASCII letters, digits,
+underscores and hyphens. An absent `state` is omitted from the renderer options and
+GitHub form action. Duplicate or invalid state values return `400 invalid_field`
+with sanitized HTML that does not reflect the submitted value.
+
+Success and error pages send `Content-Security-Policy: default-src 'none'; base-uri
+'none'; form-action https://github.com; frame-ancestors 'none'`,
+`X-Content-Type-Options: nosniff`, `Referrer-Policy: no-referrer`, and
+`Cache-Control: no-store`. The page does not exchange a manifest-conversion code or
+create an authenticated onboarding session.
+
+`/pilot/v1/gitbills/github-app-manifest` (relative API route
+`/gitbills/github-app-manifest`) returns the same manifest as JSON, with
+`Cache-Control: public, max-age=60`. Manifest URLs use `https://gitbills.com` on
+either GitBills host and the configured `PUBLIC_ORIGIN` on other hosts. The manifest
+requests metadata and issue reads, pull-request and check writes, and the
+`pull_request` and `issues` events. It contains no installation credentials.
+The install page and manifest each charge the per-address read budget when the
+pilot is active; both remain available from the pure helpers without a pilot.
+
+### Open Graph SVG cards
+
+These public image routes are available on every host:
+
+- `/og/bill/:billId.svg`: a bill's public bounty and counter summary.
+- `/og/repo/:owner/:repo.svg`: the repository's open and awarded bill summary.
+- `/og/contributor/:handle.svg`: the contributor's separately labeled earned,
+  offered, awarded and honored activity.
+
+Cards are deterministic 1200 by 630 SVGs with
+`Content-Type: image/svg+xml; charset=utf-8`, `X-Content-Type-Options: nosniff` and
+`Content-Security-Policy: default-src 'none'; style-src 'unsafe-inline'; sandbox`.
+Successful responses use `Cache-Control: public, max-age=60` and a strong `ETag`
+derived from the exact rendered SVG bytes. A matching `If-None-Match` returns `304`
+without a body. Fresh cached responses, including conditional requests, are served
+before charging the per-address read budget.
+
+An unknown bill or contributor returns `404`; an invalid repository reference
+returns `400`. Error responses remain safe SVGs and use `Cache-Control: no-store`.
+Without a pilot, repository cards return `503` for a valid reference or `400` for
+an invalid one, while bill and contributor cards return `404`.
+Repository cards derive their summary from local records through `buildRepoScan`;
+they make no GitHub network request and do not imply a completed PR audit. Text is
+bounded, sanitized and XML escaped. The bill route recomputes the public bill's
+hash and verifies its posting signature locally before setting the card's
+verification label; the renderer alone does not verify signatures. Recorded
+activity is not evidence of cash payment.
+
+The pilot's existing GitBills audit, scanner, launch and top-up HTML handlers also
+pass the optional `?ref=` value into their page renderers for referral-aware links.
 
 ## GitBills payment webhooks and paid-order queue
 
@@ -4084,10 +4183,14 @@ A successful acknowledgement returns **200** with `{"ok":true}`. Repeating an ac
 
 ## Error codes
 
-Every error body is `{"error": <code>, "message": <text>, ...extra}`. By status:
+Pilot JSON error bodies normally use `{"error": <code>, "message": <text>, ...extra}`.
+The cases validation response uses the nested `error` object documented in "Wave 49";
+HTML pages and SVG cards retain their own response formats. By status:
 
-- **400**: `bad_json`; `invalid_query` (a parameter `GET /counters` does not take, one given twice, or a value out of
-  range: "Wave 35"); `invalid_pr_ref` and `invalid_diff` ("Wave 41"); `invalid_field` (a field's value, and `{field}` for a join that names a placeholder or a list
+- **400**: `bad_json`; `invalid_query` (a parameter `GET /counters`, the GitBills leaderboard or the cases calculator
+  does not take, one given twice, or a value out of range: "Wave 35", "Wave 44" and "Wave 49");
+  `invalid_pr_ref` and `invalid_diff` ("Wave 41"); `invalid_field` (including invalid or duplicate GitHub App install
+  state and invalid repository card references; a field's value, and `{field}` for a join that names a placeholder or a list
   that adds a join that didn't finish; with
   circulation also the policy fields, a malformed issuer id, `signatures` not exactly the caller's slots, a resolve note or outcome, `since`; any query parameter of `GET
   /ledger/committed`); `invalid_terms`;
