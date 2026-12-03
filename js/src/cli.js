@@ -23,6 +23,11 @@ Public / offline commands (no local profile required):
   gh scout [options]   (scan repository for differential-fuzzing targets & Scout referral links)
   hunt [--repo OWNER/REPO] [--min-credits N] [--limit N] [--exclude-operator] [--server URL] [--json]
   gh hunt [options]  (same public bounty radar as hunt)
+  probe --url HTTPS_URL --invariants TEXT [--kind KIND] [--pack PACK] [--handle HANDLE] [--ref HANDLE] [--server URL] [--json]
+  probe --id vpq_<16hex> [--server URL] [--json]  (inspect a probe receipt and triage summary)
+  gh probe [options]  (same cold API / spec probe as probe; also gitbills probe)
+    KIND: openapi_url (default), mcp_endpoint, llms_txt, webhook_contract, parser_spec
+    PACK: starter_20 (default), maintainer_50, micro_2
   gh init --repo OWNER/REPO --payee H [--counter-handle H] [--min-bond N] [--force] [--dir DIR] [--json]
   bills [--repo OWNER/REPO] [--state STATE] [--issue N] [--include-operator] [--server URL] [--json]
   bill verify <vb_...> [--server URL] [--json]
@@ -85,8 +90,9 @@ function writeInitFiles(dir, files, force) {
 
 const PUBLIC_ANSWER_MAX = 2 * 1024 * 1024;
 
-async function readBoundedJson(response) {
+async function readBoundedJson(response, requireStream = false) {
   if (!response.body || typeof response.body.getReader !== 'function') {
+    if (requireStream) throw new Error('invalid public response: expected a JSON stream');
     if (typeof response.text === 'function') {
       const raw = await response.text();
       if (Buffer.byteLength(raw, 'utf8') > PUBLIC_ANSWER_MAX) throw new Error('public response too large');
@@ -113,7 +119,8 @@ async function readBoundedJson(response) {
     reader.releaseLock?.();
   }
   try {
-    return JSON.parse(Buffer.concat(chunks, total).toString('utf8'));
+    const bytes = Buffer.concat(chunks, total);
+    return JSON.parse(requireStream ? new TextDecoder('utf-8', {fatal: true}).decode(bytes) : bytes.toString('utf8'));
   } catch {
     throw new Error('invalid public response JSON');
   }
@@ -128,6 +135,105 @@ async function publicGet(server, route, fetchImpl) {
 }
 
 const terminalText = value => String(value).replace(/[\x00-\x1f\x7f-\x9f]/g, '');
+
+// Match the Wave 50 public probe contract without importing the server into the CLI package.
+const PROBE_KINDS = ['openapi_url', 'mcp_endpoint', 'llms_txt', 'webhook_contract', 'parser_spec'];
+const PROBE_PACKS = ['starter_20', 'maintainer_50', 'micro_2'];
+const PROBE_UNSAFE_URL = /[<>"'`\\\s\p{Cc}\p{Cf}\p{Cs}\p{Default_Ignorable_Code_Point}]/u;
+const probeText = value => String(value ?? '')
+  .replace(/(?:\x1b\]|\x9d)[\s\S]*?(?:\x07|\x1b\\|\x9c|$)/g, '')
+  .replace(/(?:\x1b[P^_X]|[\x90\x98\x9e\x9f])[\s\S]*?(?:\x1b\\|\x9c|$)/g, '')
+  .replace(/(?:\x1b\[|\x9b)[0-?]*[ -/]*[@-~]/g, '')
+  .replace(/\x1b[ -/]*[@-~]/g, '')
+  .replace(/[\p{Cc}\p{Cf}\p{Cs}\p{Zl}\p{Zp}\p{Default_Ignorable_Code_Point}]/gu, '');
+
+function probeTarget(value) {
+  const bad = () => { throw new Error('--url must be a public HTTPS domain URL, 1 to 256 characters, without credentials or a fragment'); };
+  const authority = /^https:\/\/([^/?#]+)/i.exec(value)?.[1];
+  if (!value || value.length > 256 || PROBE_UNSAFE_URL.test(value) || value.includes('#')
+      || !authority || authority.includes('@')) bad();
+  let url;
+  try { url = new URL(value); } catch { bad(); }
+  const labels = url.hostname.split('.');
+  if (url.protocol !== 'https:' || url.username || url.password || url.hash || url.hostname.length > 253
+      || labels.length < 2 || !/^[a-z]{2,24}$/.test(labels.at(-1))
+      || labels.some(label => !/^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?$/.test(label))
+      || /(?:^|\.)(?:localhost|local|internal)$/.test(url.hostname)) bad();
+  // The server normalizes once, after checking the original 256-character limit.
+  return value;
+}
+
+function probeArguments(opts) {
+  const allowed = new Set(['--kind', '--url', '--pack', '--invariants', '--handle', '--ref', '--id', '--server', '--json']);
+  for (const key of Object.keys(opts)) if (!allowed.has(key)) throw new Error(`unknown probe option ${key}`);
+  const kind = opts['--kind'] ?? 'openapi_url', pack = opts['--pack'] ?? 'starter_20', id = opts['--id'];
+  if (!PROBE_KINDS.includes(kind)) throw new Error(`--kind must be ${PROBE_KINDS.join(', ')}`);
+  if (!PROBE_PACKS.includes(pack)) throw new Error(`--pack must be ${PROBE_PACKS.join(', ')}`);
+  if (id !== undefined && (id !== id.trim() || !/^vpq_[0-9a-f]{16}$/.test(id))) throw new Error('--id must be vpq_ followed by 16 lowercase hex digits');
+  const target = opts['--url'] === undefined ? undefined : probeTarget(opts['--url']);
+  if (id === undefined && target === undefined) throw new Error('probe requires --url HTTPS_URL (or --id to inspect a receipt)');
+  const invariants = opts['--invariants'];
+  if ((id === undefined || invariants !== undefined)
+      && (invariants === undefined || !probeText(invariants).trim() || invariants.length > 360)) {
+    throw new Error('--invariants must be 1 to 360 characters describing reproducible failure criteria');
+  }
+  for (const field of ['--handle', '--ref']) {
+    if (opts[field] !== undefined && (opts[field] !== opts[field].trim() || !/^[a-z][a-z0-9_-]{2,23}$/.test(opts[field]))) {
+      throw new Error(`${field} must be 3 to 24 lowercase letters, digits, underscores or hyphens, starting with a letter`);
+    }
+  }
+  if (opts['--handle'] !== undefined && opts['--handle'] === opts['--ref']) throw new Error('--ref cannot match your own --handle');
+  const server = opts['--server'] ?? process.env.VALUN_SERVER ?? 'https://valun.tech';
+  const badServer = () => { throw new Error('--server must be an HTTP(S) URL without credentials, query or fragment'); };
+  if (server.length > 2048 || /[\s\\\x00-\x1f\x7f-\x9f?#]/u.test(server)
+      || !/^https?:\/\//i.test(server) || /[@%]|[^\x00-\x7f]/u.test(server.split('/')[2] ?? '')) badServer();
+  let base;
+  try { base = new URL(server); } catch { badServer(); }
+  if (!['http:', 'https:'].includes(base.protocol) || !base.hostname || base.username || base.password) badServer();
+  return {server: base.href.replace(/\/+$/, ''), id, body: id === undefined ? {
+    target_kind: kind, target_url: target, pack, invariants: invariants.trim(),
+    ...(opts['--handle'] !== undefined ? {handle: opts['--handle']} : {}),
+    ...(opts['--ref'] !== undefined ? {ref: opts['--ref']} : {}),
+  } : undefined};
+}
+
+async function requestProbe({server, id, body}, fetchImpl) {
+  const controller = new AbortController(), timer = setTimeout(() => controller.abort(), 30_000);
+  try {
+    const response = await fetchImpl(`${server}/pilot/v1/gitbills/probe-request${id === undefined ? '' : `/${id}`}`, {
+      method: id === undefined ? 'POST' : 'GET', redirect: 'error', signal: controller.signal,
+      headers: {accept: 'application/json', ...(body ? {'content-type': 'application/json'} : {})},
+      ...(body ? {body: JSON.stringify(body)} : {}),
+    });
+    if (response.redirected || response.type === 'opaqueredirect' || (response.status >= 300 && response.status < 400)) {
+      await response.body?.cancel?.();
+      throw new Error('probe request redirects are refused');
+    }
+    if (!response.ok) {
+      await response.body?.cancel?.();
+      throw new Error(`probe request failed (HTTP ${response.status})`);
+    }
+    if (Number(response.headers?.get?.('content-length')) > PUBLIC_ANSWER_MAX) {
+      await response.body?.cancel?.();
+      throw new Error('public response too large');
+    }
+    const result = await readBoundedJson(response, true);
+    if (!result || typeof result !== 'object' || Array.isArray(result)) throw new Error('invalid probe response: expected a receipt object');
+    return result;
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
+function printProbe(result, out) {
+  const price = Number.isSafeInteger(result.price_usd_cents) && result.price_usd_cents >= 0
+    ? (result.price_usd_cents / 100).toFixed(2) : '?';
+  out(probeText(`Probe ID: ${result.probe_id ?? '?'} \u00b7 Status: ${result.status ?? '?'} \u00b7 Pack: ${result.pack ?? '?'} ($${price} \u00b7 ${result.credits ?? '?'} Credits)`));
+  out(probeText(`Target: [${result.target_kind ?? '?'}] ${result.target_url ?? '?'}`));
+  if (result.checkout_url) out(probeText(`Checkout URL: ${result.checkout_url}`));
+  if (result.status === 'fulfilled' && result.triage_summary) out(probeText(`Triage summary: ${result.triage_summary}`));
+}
+
 function billLine(view) {
   const [body] = billBodyOf(view);
   let credits = view?.credits_display ?? '?';
@@ -150,7 +256,7 @@ export async function runCli(argv, {client, out = console.log, err = console.err
   try {
     const args = [...argv], positional = [], opts = {};
     const flags = new Set(['--wait', '--json', '--allow-late', '--force', '--include-operator', '--exclude-operator', '--version', '-V', '--help', '-h']);
-    const values = new Set(['--timeout', '--output', '-o', '--service', '--description', '--description-file', '--origin-deal', '--issuer', '--credits', '--repo', '--payee', '--counter-handle', '--min-bond', '--min-credits', '--limit', '--dir', '--state', '--issue', '--server', '--claimant', '--github-author', '--now-ms', '--diff-file', '--format', '--ref', '--base-url']);
+    const values = new Set(['--timeout', '--output', '-o', '--service', '--description', '--description-file', '--origin-deal', '--issuer', '--credits', '--repo', '--payee', '--counter-handle', '--min-bond', '--min-credits', '--limit', '--dir', '--state', '--issue', '--server', '--claimant', '--github-author', '--now-ms', '--diff-file', '--format', '--ref', '--base-url', '--kind', '--url', '--pack', '--invariants', '--handle', '--id']);
     while (args.length) {
       const a = args.shift();
       if (flags.has(a)) opts[a] = true;
@@ -162,6 +268,16 @@ export async function runCli(argv, {client, out = console.log, err = console.err
     if (opts['--help'] || opts['-h'] || !argv.length) { out(USAGE); return 0; }
     const getClient = () => (client ??= profileClient());
     const get = route => publicGet(opts['--server'] || process.env.VALUN_SERVER || 'https://valun.tech', route, fetchImpl);
+    if ((positional[0] === 'probe' && positional.length === 1)
+        || (positional[0] === 'gh' && positional[1] === 'probe' && positional.length === 2)) {
+      errorExitCode = 2;
+      const request = probeArguments(opts);
+      errorExitCode = 1;
+      const result = await requestProbe(request, fetchImpl);
+      if (opts['--json']) out(JSON.stringify(result));
+      else printProbe(result, out);
+      return 0;
+    }
     if ((positional[0] === 'hunt' && positional.length === 1)
         || (positional[0] === 'gh' && positional[1] === 'hunt' && positional.length === 2)) {
       errorExitCode = 2;
@@ -379,7 +495,7 @@ export async function runCli(argv, {client, out = console.log, err = console.err
     if (wait && kind === 'payout') return PAYOUT_PAID_STATES.includes(result.status) ? 0 : 1;
     return 0;
   } catch (e) {
-    err(terminalText(e?.message ?? String(e)));
+    err(probeText(e?.message ?? String(e)));
     return errorExitCode ?? (e?.code ? 1 : 2);
   }
 }
