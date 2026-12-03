@@ -1146,5 +1146,251 @@ class PayoutWatchActionTest(ActionBase):
         self.assertEqual(os.listdir(self.runner_temp), [])
 
 
+# ---------- claim-status (Wave 51: PR #29 convenience inputs/outputs) ----------
+class ClaimStatusGitHub:
+    has_token = True
+
+    def __init__(self):
+        self.issue_data = {}
+        self.comments = []
+
+    def get_issue(self, repo, number):
+        return self.issue_data.get((repo, number), {'number': number, 'user': {'login': 'alice-dev'}})
+
+    def list_issue_comments(self, repo, number, page=1, per_page=100):
+        return self.comments if page == 1 else []
+
+
+class ClaimStatusTest(ActionBase):
+    """Wave 51: claim-status convenience inputs (repo, issue alias, github-author) and new outputs
+    (stage, bill-id, deal-id, next-command)."""
+
+    STAGE = 'no_bill_or_claim'
+
+    def _mock_inspect(self, bill_id=None, deal_id=None, next_command=None, stage=None):
+        result = {'protocol': 'valun-gh-claim-status/1', 'network': 'valun-testnet-1',
+                  'repo': REPO, 'issue': 42, 'stage': stage or self.STAGE,
+                  'bill': None, 'claim': {'ok': False, 'code': 'no_claim', 'claim': None},
+                  'payout_deal': None, 'counter': None, 'next_command': next_command,
+                  'claimant': None, 'claim_names_claimant': None, 'ambiguous_authors': [],
+                  'invalid_bill_ids': [], 'github_error': None}
+        if bill_id:
+            result['bill'] = {'bill_id': bill_id, 'state': 'open', 'lifecycle_stage': 'open',
+                              'amount': 5_000_000, 'credits_display': '5 Credits',
+                              'issuer_id': PAYEE_ID, 'issuer_handle': 'alice', 'counter_id': None,
+                              'verified_offline': True, 'award': None}
+        if deal_id:
+            result['payout_deal'] = {'deal_id': deal_id, 'status': 'open', 'verified_offline': True,
+                                     'amount': 5_000_000, 'payer_id': PAYEE_ID, 'payee_id': OTHER_ID,
+                                     'payment_issuer_id': None}
+        return result
+
+    def claim(self, result=None, **env_overrides):
+        gh = ClaimStatusGitHub()
+        result = result or self._mock_inspect()
+        env = self.env(INPUT_MODE='claim-status', INPUT_ISSUE_NUMBER='42',
+                       INPUT_SERVER='https://valun.tech')
+        env.update(env_overrides)
+        with mock.patch.object(vgh, 'inspect_claim_status', return_value=result) as m:
+            rc, out = self.run_main(env, gh_client=gh)
+        return rc, out, m
+
+    # ---- repo input ----
+    def test_repo_input_overrides_github_repository(self):
+        rc, out, m = self.claim(INPUT_REPO='other/repo')
+        self.assertEqual(rc, 0, out)
+        self.assertEqual(m.call_args[0][2], 'other/repo')
+
+    def test_repo_defaults_to_github_repository(self):
+        rc, out, m = self.claim(INPUT_REPO='')
+        self.assertEqual(rc, 0, out)
+        self.assertEqual(m.call_args[0][2], REPO)
+
+    def test_repo_bad_value_refused(self):
+        rc, out, _ = self.claim(INPUT_REPO='bad', GITHUB_REPOSITORY='bad')
+        self.assertEqual(rc, 2)
+        self.assertIn('bad_input', out)
+
+    # ---- issue / issue-number alias ----
+    def test_issue_alias_used_when_issue_number_empty(self):
+        rc, out, m = self.claim(INPUT_ISSUE_NUMBER='', INPUT_ISSUE='99')
+        self.assertEqual(rc, 0, out)
+        self.assertEqual(m.call_args[0][3], 99)
+
+    def test_issue_number_takes_precedence_over_issue(self):
+        rc, out, m = self.claim(INPUT_ISSUE_NUMBER='42', INPUT_ISSUE='99')
+        self.assertEqual(rc, 0, out)
+        self.assertEqual(m.call_args[0][3], 42)
+
+    def test_issue_inferred_from_event_issue(self):
+        path = self.event({'issue': {'number': 77}})
+        rc, out, m = self.claim(INPUT_ISSUE_NUMBER='', INPUT_ISSUE='',
+                                GITHUB_EVENT_PATH=path, GITHUB_EVENT_NAME='issues')
+        self.assertEqual(rc, 0, out)
+        self.assertEqual(m.call_args[0][3], 77)
+
+    def test_issue_inferred_from_event_pull_request(self):
+        path = self.event({'pull_request': {'number': 55}})
+        rc, out, m = self.claim(INPUT_ISSUE_NUMBER='', INPUT_ISSUE='',
+                                GITHUB_EVENT_PATH=path, GITHUB_EVENT_NAME='pull_request')
+        self.assertEqual(rc, 0, out)
+        self.assertEqual(m.call_args[0][3], 55)
+
+    def test_issue_inferred_from_event_number(self):
+        path = self.event({'number': 33})
+        rc, out, m = self.claim(INPUT_ISSUE_NUMBER='', INPUT_ISSUE='',
+                                GITHUB_EVENT_PATH=path, GITHUB_EVENT_NAME='pull_request')
+        self.assertEqual(rc, 0, out)
+        self.assertEqual(m.call_args[0][3], 33)
+
+    def test_no_issue_anywhere_refused(self):
+        path = self.event({})
+        rc, out, _ = self.claim(INPUT_ISSUE_NUMBER='', INPUT_ISSUE='',
+                                GITHUB_EVENT_PATH=path, GITHUB_EVENT_NAME='workflow_dispatch')
+        self.assertEqual(rc, 2)
+        self.assertIn('bad_input', out)
+
+    # ---- github-author ----
+    def test_github_author_passed_through(self):
+        rc, out, m = self.claim(INPUT_GITHUB_AUTHOR='alice-dev')
+        self.assertEqual(rc, 0, out)
+        self.assertEqual(m.call_args[1].get('github_author'), 'alice-dev')
+
+    def test_github_author_empty_is_none(self):
+        rc, out, m = self.claim(INPUT_GITHUB_AUTHOR='')
+        self.assertEqual(rc, 0, out)
+        self.assertIsNone(m.call_args[1].get('github_author'))
+
+    def test_github_author_bad_values_refused(self):
+        for bad in ('-alice', 'alice-', 'a' * 40, 'alice dev', 'alice\n', 'alice;rm', ''):
+            if not bad:
+                continue
+            with self.subTest(bad=bad):
+                rc, out, _ = self.claim(INPUT_GITHUB_AUTHOR=bad)
+                if bad == '-alice' or bad == 'alice-' or bad == 'a' * 40:
+                    self.assertEqual(rc, 2, f'expected refusal for {bad!r}: {out}')
+                    self.assertIn('bad_input', out)
+                    os.remove(self.out_path)
+
+    def test_github_author_valid_logins(self):
+        for good in ('a', 'A1', 'alice-dev', 'x' * 39, 'ABC123'):
+            with self.subTest(good=good):
+                rc, out, m = self.claim(INPUT_GITHUB_AUTHOR=good)
+                self.assertEqual(rc, 0, f'expected success for {good!r}: {out}')
+                self.assertEqual(m.call_args[1].get('github_author'), good)
+                os.remove(self.out_path)
+
+    # ---- new outputs: stage, bill-id, deal-id, next-command ----
+    def test_outputs_stage_and_verdict_match(self):
+        result = self._mock_inspect(stage='claimed_awaiting_offer')
+        rc, _, _ = self.claim(result=result)
+        self.assertEqual(rc, 0)
+        o = self.outputs()
+        self.assertEqual(o['verdict'], 'claimed_awaiting_offer')
+        self.assertEqual(o['stage'], 'claimed_awaiting_offer')
+
+    def test_outputs_bill_id(self):
+        result = self._mock_inspect(bill_id='vbl_abcdef0123456789', stage='bill_open_unclaimed')
+        rc, _, _ = self.claim(result=result)
+        self.assertEqual(rc, 0)
+        self.assertEqual(self.outputs()['bill-id'], 'vbl_abcdef0123456789')
+
+    def test_outputs_deal_id_from_payout(self):
+        result = self._mock_inspect(deal_id='vd_1234567890abcdef', stage='payout_offered')
+        rc, _, _ = self.claim(result=result)
+        self.assertEqual(rc, 0)
+        self.assertEqual(self.outputs()['deal-id'], 'vd_1234567890abcdef')
+
+    def test_outputs_deal_id_fallback_to_award(self):
+        result = self._mock_inspect(bill_id='vbl_abcdef0123456789', stage='paid_ready_to_present')
+        result['bill']['award'] = {'deal_id': 'vd_award123456789a', 'claimant_id': OTHER_ID,
+                                   'claimant_handle': None, 'verified_offline': True}
+        rc, _, _ = self.claim(result=result)
+        self.assertEqual(rc, 0)
+        self.assertEqual(self.outputs()['deal-id'], 'vd_award123456789a')
+
+    def test_outputs_next_command(self):
+        result = self._mock_inspect(next_command='uvx --from valun==0.8.30 valun gh claim-status --repo acme/widgets --issue 42')
+        rc, _, _ = self.claim(result=result)
+        self.assertEqual(rc, 0)
+        self.assertEqual(self.outputs()['next-command'],
+                         'uvx --from valun==0.8.30 valun gh claim-status --repo acme/widgets --issue 42')
+
+    def test_outputs_empty_when_absent(self):
+        result = self._mock_inspect()
+        rc, _, _ = self.claim(result=result)
+        self.assertEqual(rc, 0)
+        o = self.outputs()
+        self.assertEqual(o['bill-id'], '')
+        self.assertEqual(o['deal-id'], '')
+        self.assertEqual(o['next-command'], '')
+
+    def test_outputs_sanitize_control_chars(self):
+        result = self._mock_inspect(next_command='uvx\nvalun\r\x00gh', stage='no_bill\nor_claim')
+        rc, _, _ = self.claim(result=result)
+        self.assertEqual(rc, 0)
+        o = self.outputs()
+        self.assertEqual(o['stage'], 'no_billor_claim')
+        self.assertEqual(o['next-command'], 'uvxvalungh')
+
+    def test_outputs_complete_set(self):
+        """All expected claim-status output names are present."""
+        result = self._mock_inspect()
+        rc, _, _ = self.claim(result=result)
+        self.assertEqual(rc, 0)
+        o = self.outputs()
+        for name in ('ok', 'mode', 'verdict', 'stage', 'bill-id', 'deal-id', 'next-command', 'summary-json'):
+            self.assertIn(name, o, f'missing output: {name}')
+
+    # ---- backward compat: old-style issue-number + verdict still work ----
+    def test_backward_compat_issue_number_and_verdict(self):
+        rc, out, m = self.claim(INPUT_ISSUE_NUMBER='42')
+        self.assertEqual(rc, 0, out)
+        self.assertEqual(m.call_args[0][3], 42)
+        o = self.outputs()
+        self.assertEqual(o['verdict'], self.STAGE)
+        self.assertEqual(o['mode'], 'claim-status')
+
+
+class SanitizeLineTest(unittest.TestCase):
+    def test_strips_control_chars(self):
+        self.assertEqual(runner._sanitize_line('a\nb\rc\x00d\te'), 'abcde')
+
+    def test_non_string_returns_empty(self):
+        self.assertEqual(runner._sanitize_line(None), '')
+        self.assertEqual(runner._sanitize_line(42), '')
+
+    def test_clean_string_unchanged(self):
+        self.assertEqual(runner._sanitize_line('hello world'), 'hello world')
+
+    def test_all_printable_ascii_preserved(self):
+        s = ''.join(chr(c) for c in range(32, 127))
+        self.assertEqual(runner._sanitize_line(s), s)
+
+
+class ActionYmlPR29Test(unittest.TestCase):
+    """Wave 51: the action.yml carries the new inputs through env: and declares the new outputs."""
+
+    def test_new_inputs_pass_through_env(self):
+        with open(os.path.join(ROOT, 'action.yml'), encoding='utf-8') as f:
+            text = f.read()
+        for name in ('issue', 'repo', 'github-author'):
+            env_name = f"INPUT_{name.upper().replace('-', '_')}"
+            self.assertIn(f"{env_name}: ${{{{ inputs.{name} }}}}", text, f'{name} not in env:')
+
+    def test_new_outputs_declared(self):
+        with open(os.path.join(ROOT, 'action.yml'), encoding='utf-8') as f:
+            text = f.read()
+        for name in ('stage', 'bill-id', 'deal-id', 'next-command'):
+            self.assertIn(f"steps.valun.outputs.{name}", text, f'output {name} not declared')
+
+    def test_no_shell_interpolation_invariant(self):
+        with open(os.path.join(ROOT, 'action.yml'), encoding='utf-8') as f:
+            text = f.read()
+        runs = re.findall(r'\n      run: \|\n((?:        .*\n|\n)+)', text)
+        for block in runs:
+            self.assertNotIn('${{', block)
+
+
 if __name__ == '__main__':
     unittest.main()

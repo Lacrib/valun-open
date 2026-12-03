@@ -322,7 +322,7 @@ The path is relative to `$GITHUB_WORKSPACE`, without `..`, absolute paths or sym
 
 ## Mode 5: `claim-status`
 
-Read-only claim status inspection: where a contributor's bounty claim stands on an issue or pull request. Needs no Valun secret and no code checkout. Calls `inspect_claim_status` and emits the stage in `verdict` and the full report in `summary-json`.
+Read-only claim status inspection: where a contributor's bounty claim stands on an issue or pull request. Needs no Valun secret and no code checkout. Calls `inspect_claim_status` and emits the stage in `verdict` (and the dedicated `stage` output), the full report in `summary-json`, and convenience outputs `bill-id`, `deal-id` and `next-command`.
 
 ```yaml
 name: Valun Claim Status
@@ -349,6 +349,8 @@ jobs:
           issue-number: ${{ github.event.inputs.issue }}
 ```
 
+The `issue-number` input has an alias `issue`. When both are empty, the number is inferred from the GitHub event's issue or pull request number. The `repo` input defaults to `GITHUB_REPOSITORY` when empty. The optional `github-author` input filters which GitHub user's claim comments are read.
+
 The stage names match `valun gh claim-status`: `bill_open_unclaimed`, `claimed_awaiting_offer`, `payout_offered`, `paid_ready_to_present`, `redeemed_at_counter`, `no_bill_or_claim` and others. The full report is in `summary-json`.
 
 ## Inputs reference
@@ -369,8 +371,11 @@ Quote boolean and numeric input values as strings in workflow YAML.
 | `server` | `'https://valun.tech'` | Online modes | Valun server URL. HTTPS is required; local tests may use `http://127.0.0.1:PORT`. |
 | `github-token` | `${{ github.token }}` | GitHub API operations | Token for API reads and optional comments. Its permissions come from the calling workflow. |
 | `sarif-file` | Unset | `audit-pr` | Relative path inside `$GITHUB_WORKSPACE` for SARIF 2.1.0 output. Refuses `..`, absolute paths and symlinks. |
-| `issue-number` | Unset | `claim-status` | Required issue or pull request number. |
+| `issue-number` | Unset | `claim-status` | Issue or pull request number. Has alias `issue`; inferred from the event when both are empty. |
+| `issue` | Unset | `claim-status` | Alias for `issue-number`. |
 | `claimant` | Unset | `claim-status` | Optional Valun handle or participant ID. |
+| `repo` | Unset | `claim-status` | GitHub repository (`owner/repo`); defaults to `GITHUB_REPOSITORY`. |
+| `github-author` | Unset | `claim-status` | GitHub login to filter comments by. Validated strictly: letters, digits and hyphens, 1–39 characters. |
 | `valun-version` | Numeric version in `valun==0.8.30` | Package-install fallback | Package version installed if the action’s bundled Python source is unavailable. Leave the default when using the pinned action. |
 
 ## Outputs reference
@@ -387,6 +392,10 @@ GitHub Actions exposes outputs as strings. Mode-specific fields are meaningful w
 | `verified-count` | Number of files successfully verified by `verify-bundles`. |
 | `sarif-path` | Workspace-relative path of the written SARIF file (empty when `sarif-file` was not set). |
 | `summary-json` | Structured JSON report for the selected mode, including its detailed results. |
+| `stage` | `claim-status`: the claim lifecycle stage (sanitized single line). |
+| `bill-id` | `claim-status`: the verified bill identifier, when present. |
+| `deal-id` | `claim-status`: the payout or award deal identifier, when present. |
+| `next-command` | `claim-status`: the suggested next command, when present (sanitized single line). |
 
 For a step with `id: verify`, the count is available as `${{ steps.verify.outputs['verified-count'] }}`. Pass outputs through `env:` before consuming them in scripts; keep them out of shell command interpolation.
 
