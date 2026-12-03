@@ -14,6 +14,8 @@ import {renderIndexUnavailable, asGitBillsShell, renderGitBillsAuditPage, render
 import {renderGitBillsLaunchPage, renderGitBillsScanPage} from './pilot/discovery.mjs';
 import {renderBountyAtomXml, parseRepoRef} from './pilot/gitbills-scan.mjs';
 import {createCasesAndRoiResponse} from './pilot/gitbills-cases.mjs';
+import {createCombineDemoResponse} from './pilot/gitbills-demo.mjs';
+import {renderGitBillsProbePage} from './pilot/gitbills-probe.mjs';
 import {buildGitHubAppManifest} from './pilot/gitbills-github-app.mjs';
 import {OG_HEADERS, OG_TYPE} from './pilot/gitbills-og.mjs';
 import {A2A_PATHS, LOCAL_MCP, CLIENT} from './a2a.mjs';
@@ -299,6 +301,12 @@ export function createHandler({service, mcp, cfg, publicDir, pilotRoutes = null,
         pilotOrigin: PUBLIC_ORIGIN, gitbillsHost: GITBILLS_ORIGIN});
       return send(res, r.status, r.body, HTML, r.headers);
     }
+    if (GH && (p === '/gitbills/demo' || (p === '/demo' && isGitBillsHost))) {
+      if (pilotRoutes?.gitBillsDemoPage) return pilotRoutes.gitBillsDemoPage(req, res, url, send, clientIp, {isGitBillsHost});
+      const r = createCombineDemoResponse({format: 'html', query: url.searchParams,
+        pilotOrigin: PUBLIC_ORIGIN, gitbillsHost: GITBILLS_ORIGIN, isGitBillsHost, client: CLIENT});
+      return send(res, r.status, r.body, r.headers['Content-Type'], r.headers);
+    }
     if (GH && (p === '/gitbills/install' || (p === '/install' && isGitBillsHost))) {
       if (pilotRoutes?.gitBillsInstallPage) return pilotRoutes.gitBillsInstallPage(req, res, url, send, clientIp, {isGitBillsHost});
       const r = gitBillsInstallResponse(url, {isGitBillsHost});
@@ -347,6 +355,16 @@ export function createHandler({service, mcp, cfg, publicDir, pilotRoutes = null,
       if (req.method === 'POST') {
         if (pilotRoutes?.gitBillsTopupSubmit) return pilotRoutes.gitBillsTopupSubmit(req, res, send, clientIp, {isGitBillsHost});
         return send(res, 503, renderGitBillsTopupPage({isGitBillsHost, error: {message: 'Order quotes are temporarily unavailable.'}}), HTML);
+      }
+    }
+    if (p === '/gitbills/probe' || (p === '/probe' && isGitBillsHost)) {
+      if (GH) {
+        if (pilotRoutes?.gitBillsProbePage) return pilotRoutes.gitBillsProbePage(req, res, url, send, clientIp, {isGitBillsHost});
+        return send(res, 503, renderGitBillsProbePage({isGitBillsHost, error: {code: 'probe_unavailable', message: 'Probe requests are temporarily unavailable.'}}), HTML);
+      }
+      if (req.method === 'POST') {
+        if (pilotRoutes?.gitBillsProbeSubmit) return pilotRoutes.gitBillsProbeSubmit(req, res, send, clientIp, {isGitBillsHost});
+        return send(res, 503, renderGitBillsProbePage({isGitBillsHost, error: {code: 'probe_unavailable', message: 'Probe requests are temporarily unavailable.'}}), HTML);
       }
     }
     if (GH && (p === '/gitbills' || (p === '/' && !LOCAL && GITBILLS_HOSTS.has(hostName)))) {
@@ -462,6 +480,11 @@ export function createHandler({service, mcp, cfg, publicDir, pilotRoutes = null,
         pilotOrigin: PUBLIC_ORIGIN, gitbillsHost: GITBILLS_ORIGIN});
       return send(res, r.status, r.body, r.headers['Content-Type'], {...r.headers, 'Access-Control-Allow-Origin': '*'});
     }
+    if (!pilotRoutes && GH && p === '/pilot/v1/gitbills/demo') {
+      const r = createCombineDemoResponse({format: 'json', query: url.searchParams,
+        pilotOrigin: PUBLIC_ORIGIN, gitbillsHost: GITBILLS_ORIGIN, isGitBillsHost, client: CLIENT});
+      return send(res, r.status, r.body, r.headers['Content-Type'], {...r.headers, 'Access-Control-Allow-Origin': '*'});
+    }
     if (!pilotRoutes && GH && p === '/pilot/v1/gitbills/github-app-manifest')
       return send(res, 200, buildGitHubAppManifest({origin: isGitBillsHost ? GITBILLS_ORIGIN : PUBLIC_ORIGIN}),
         undefined, {'Cache-Control': 'public, max-age=60', 'Access-Control-Allow-Origin': '*'});
@@ -508,7 +531,8 @@ export function createHandler({service, mcp, cfg, publicDir, pilotRoutes = null,
       && (!req.headers.authorization || p === '/pilot/v1/gitbills/leaderboard' || p === '/pilot/v1/gitbills/audit-pr' || p.startsWith('/pilot/v1/gitbills/topup-quote/')
         || p === '/pilot/v1/gitbills/launch-issue' || p.startsWith('/pilot/v1/gitbills/launch-request/')
         || p === '/pilot/v1/gitbills/repo-scan' || p === '/pilot/v1/gitbills/feed'
-        || p === '/pilot/v1/gitbills/cases' || p === '/pilot/v1/gitbills/github-app-manifest')
+        || p === '/pilot/v1/gitbills/cases' || p === '/pilot/v1/gitbills/github-app-manifest'
+        || p === '/pilot/v1/gitbills/demo' || p.startsWith('/pilot/v1/gitbills/probe-request/'))
       && p.startsWith('/pilot/v1/') ? {'Access-Control-Allow-Origin': '*'} : null;
   }
 

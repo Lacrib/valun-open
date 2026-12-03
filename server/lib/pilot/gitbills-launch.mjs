@@ -132,7 +132,41 @@ export function getLaunchRequest(pilot, id) {
   const launch = typeof id === 'string' && LAUNCH_ID_RE.test(id)
     ? pilot.s.gitbills_launches?.find(launch => launch.launch_id === id) : null;
   if (!launch) throw new PilotError('not_found', 'not found', 404);
-  return {...launch, status: launch.bill_id ? 'live' : 'requested', bill_id: launch.bill_id ?? null, activated_at: launch.activated_at ?? null};
+  return {...launch, status: launch.bill_id ? 'live' : 'requested', bill_id: launch.bill_id ?? null, activated_at: launch.activated_at ?? null,
+    ...(Object.hasOwn(launch, 'triage_blueprint') ? {triage_blueprint: structuredClone(launch.triage_blueprint)} : {})};
+}
+
+const BLUEPRINT_KEYS = ['summary', 'hypotheses', 'checklist', 'verify_command', 'model_label'];
+const blueprintText = (value, field, max) => {
+  if (typeof value !== 'string' || !value.trim() || value.trim().length > max)
+    invalid(`${field} must be 1 to ${max} characters`);
+  const text = safeLaunchText(value.trim()).trim();
+  if (!text) invalid(`${field} must be 1 to ${max} characters`);
+  return text;
+};
+const blueprintList = (value, field, max) => {
+  if (!Array.isArray(value) || value.length < 1 || value.length > max)
+    invalid(`${field} must contain 1 to ${max} strings`);
+  // Array.from also validates holes, which Array#map would silently preserve.
+  return Array.from(value, item => blueprintText(item, field, 300));
+};
+
+export function attachLaunchBlueprint(pilot, id, body) {
+  getLaunchRequest(pilot, id);
+  if (!plain(body) || Reflect.ownKeys(body).some(key => !BLUEPRINT_KEYS.includes(key))
+      || ['summary', 'hypotheses', 'checklist'].some(key => !Object.hasOwn(body, key)))
+    invalid('blueprint requires summary, hypotheses, and checklist; only verify_command and model_label are optional');
+  const summary = blueprintText(body.summary, 'summary', 1200);
+  const hypotheses = blueprintList(body.hypotheses, 'hypotheses', 6);
+  const checklist = blueprintList(body.checklist, 'checklist', 8);
+  const verifyCommand = Object.hasOwn(body, 'verify_command') ? blueprintText(body.verify_command, 'verify_command', 240) : undefined;
+  const modelLabel = Object.hasOwn(body, 'model_label') ? blueprintText(body.model_label, 'model_label', 80) : undefined;
+  const triage_blueprint = {summary, hypotheses, checklist, verify_command: verifyCommand ?? null,
+    model_label: modelLabel ?? 'GitBills Triage', generated_at: new Date(pilot.now()).toISOString()};
+  const previous = pilot.s.gitbills_launches;
+  pilot.s.gitbills_launches = previous.map(launch => launch.launch_id === id ? {...launch, triage_blueprint} : launch);
+  try { pilot.save(); } catch (error) { pilot.s.gitbills_launches = previous; throw error; }
+  return getLaunchRequest(pilot, id);
 }
 
 export function parseLaunchFormBody(rawText) {
@@ -161,5 +195,5 @@ export function activateLaunchRequest(pilot, id, body) {
   const previous = pilot.s.gitbills_launches;
   pilot.s.gitbills_launches = previous.map(item => item.launch_id === id ? updated : item);
   try { pilot.save(); } catch (error) { pilot.s.gitbills_launches = previous; throw error; }
-  return {...updated};
+  return getLaunchRequest(pilot, id);
 }

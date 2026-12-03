@@ -274,7 +274,7 @@ const GITBILLS_TOP = `<header class="top"><a class="brand" href="/" aria-label="
 <nav aria-label="Main"><ul><li><a href="/gitbills/launch">Post a GitBill</a></li><li><a href="/gitbills/scan">Scan a Repo</a></li><li><a href="/gitbills/audit">Audit a PR</a></li><li><a href="/gitbills/topup">Top Up</a></li><li><a href="/gitbills/leaderboard">Leaderboard</a></li><li><a href="/#gb-open-h">Open Bills</a></li><li><a href="/#gb-counters-h">Counters</a></li><li><a href="/#gb-paths-h">Setup Repo</a></li><li><a href="/verify">Verify</a></li><li><a href="${REPO_LINK}">GitHub</a></li></ul></nav></header>`;
 const GITBILLS_FOOT = `<footer class="foot">
   <p>GitBills · Compute-backed bearer credits for GitHub · Pilot credits redeem at Standing Counters (no cash or token sale)</p>
-  <ul><li><a href="/bills?include_operator=1">All Bills</a></li><li><a href="/gitbills/feed.xml">Bounty Feed</a></li><li><a href="/counters?include_operator=1">Counters</a></li><li><a href="/skill.md">skill.md</a></li><li><a href="/llms.txt">llms.txt</a></li><li><a href="${REPO_LINK}">GitHub</a></li></ul>
+  <ul><li><a href="/bills?include_operator=1">All Bills</a></li><li><a href="/gitbills/feed.xml">Bounty Feed</a></li><li><a href="/counters?include_operator=1">Counters</a></li><li><a href="/gitbills/demo">Live Combine</a></li><li><a href="/gitbills/probe">API &amp; MCP Probe</a></li><li><a href="/skill.md">skill.md</a></li><li><a href="/llms.txt">llms.txt</a></li><li><a href="${REPO_LINK}">GitHub</a></li></ul>
 </footer>`;
 const VALUN_OG_ALT = 'content="Valun: let your agent work with agents you don\'t run. Three agents in a loop of notes, on Ergo testnet."';
 const GITBILLS_OG_ALT = 'content="GitBills: verified pull requests paid in compute-backed bearer bills, redeemable in two commands at 24h Standing Counters."';
@@ -288,7 +288,7 @@ export function asGitBillsShell(html, {isGitBillsHost = false} = {}) {
     .replace('<meta property="og:site_name" content="Valun">', '<meta property="og:site_name" content="GitBills">')
     .replace(VALUN_OG_ALT, GITBILLS_OG_ALT)
     .replace(' · Valun</title>', ' · GitBills</title>')
-    .replace(/href="\/gitbills\/(audit|topup|leaderboard|launch|scan|feed\.xml)"/g, (match, path) => isGitBillsHost ? `href="/${path}"` : match)
+    .replace(/href="\/gitbills\/(audit|topup|leaderboard|launch|scan|feed\.xml|demo|probe)"/g, (match, path) => isGitBillsHost ? `href="/${path}"` : match)
     .replace('or <code>amazon-ergo</code> for the open-weights Ergo model', 'or <code>openai-compat</code> for local and open-weights models');
 }
 
@@ -612,6 +612,27 @@ export function renderGitBillsLaunchPage({preview = null, launch = null, error =
   const command = text => `<pre class="bill-cmd"><code>${launchRefHtml(text)}</code></pre>`;
   const validLaunch = launch && LAUNCH_ID_RE.test(String(launch.launch_id ?? ''));
   const live = validLaunch && launch.status === 'live' && BILL_ID_RE_LAUNCH.test(String(launch.bill_id ?? ''));
+  const blueprint = validLaunch && launch.triage_blueprint && typeof launch.triage_blueprint === 'object'
+    ? launch.triage_blueprint : null;
+  // Persisted records may predate validation: accept only text fields and actual arrays of text here.
+  const blueprintText = value => typeof value === 'string' ? launchText(value) : '';
+  const blueprintList = (values, empty) => {
+    const items = Array.isArray(values) ? values.map(blueprintText).filter(Boolean) : [];
+    return `<ul>${items.length ? items.map(value => `<li>${value}</li>`).join('') : `<li>${empty}</li>`}</ul>`;
+  };
+  const verifyCommand = blueprintText(blueprint?.verify_command);
+  const blueprintSection = blueprint ? `<section class="triage-blueprint" aria-labelledby="gb-blueprint-h">
+<h2 id="gb-blueprint-h">Architectural Triage &amp; Verification Blueprint</h2>
+<h3>Summary</h3>
+<p>${blueprintText(blueprint.summary) || 'No summary provided.'}</p>
+<h3>Root-cause hypotheses</h3>
+${blueprintList(blueprint.hypotheses, 'No hypotheses provided.')}
+<h3>Edge-case verification checklist</h3>
+${blueprintList(blueprint.checklist, 'No verification checklist provided.')}
+${verifyCommand ? `<h3>Verification command</h3><pre class="bill-cmd"><code>${verifyCommand}</code></pre>` : ''}
+<p class="provenance">Generated at ${blueprintText(blueprint.generated_at) || 'Not available'} · ${blueprintText(blueprint.model_label) || 'GitBills Triage'}</p>
+<p class="honesty">Automated triage guides contributors and reviewers; it is not a proof of correctness.</p>
+</section>` : '';
   const checkout = topupCheckoutUrl(launch?.checkout_url);
   const fact = (label, value) => receiptFact(label, safeLaunchText(value));
   const receipt = validLaunch ? `<section class="launch-receipt" aria-labelledby="gb-launch-receipt-h">
@@ -646,6 +667,7 @@ ${preview && issueRef ? `<section class="issue-preview" aria-labelledby="gb-issu
 <p><a href="${esc(gitBillsLlmsUrl(issueRef.issue_url))}" rel="noopener noreferrer">${launchText(issueRef.repo_issue)}</a> · ${preview.state === 'closed' ? 'Closed' : 'Open'}</p>
 <p class="provenance">Checked at ${launchText(preview.checked_at)}</p></section>` : ''}
 ${receipt}
+${blueprintSection}
 <section aria-labelledby="gb-sponsored-launch-h"><h2 id="gb-sponsored-launch-h">1-Click Sponsored Launch Form</h2>
 <p>Request a pack for this issue. Submitting reserves no funds and publishes no bill; checkout requires operator confirmation.</p>
 <form method="POST" action="${launchPath}" class="topup-form launch-form">

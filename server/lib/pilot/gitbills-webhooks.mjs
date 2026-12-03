@@ -4,7 +4,8 @@ import {PilotError} from './core.mjs';
 const MAX_BODY_BYTES = 65_536;
 const MAX_EVENTS = 2_000;
 const MAX_PAID_QUEUE = 500;
-const ORDER_REF_RE = /^v[ql]_[0-9a-f]{16}$/;
+// Unlike $, this end check also refuses a final newline.
+const ORDER_REF_RE = /^(?:vq|vl|vpq)_[0-9a-f]{16}(?![\s\S])/;
 
 const invalid = message => { throw new PilotError('invalid_field', message, 400); };
 const badSignature = () => { throw new PilotError('bad_signature', 'webhook signature did not verify', 401); };
@@ -39,6 +40,18 @@ function requiredId(value, field) {
   if (typeof value !== 'string' || value.length < 1 || value.length > 512 || value !== value.trim())
     invalid(`${field} must be a non-empty identifier`);
   return value;
+}
+
+function orderReference(values, invalidMessage, disagreementMessage) {
+  const references = values.filter(value => value != null), orderRef = references[0];
+  if (typeof orderRef !== 'string' || !ORDER_REF_RE.test(orderRef)) invalid(invalidMessage);
+  if (references.some(value => value !== orderRef)) invalid(disagreementMessage);
+  return orderRef;
+}
+
+function orderKind(orderRef) {
+  return orderRef.startsWith('vpq_') ? 'probe_request'
+    : orderRef.startsWith('vq_') ? 'topup_quote' : 'launch_request';
 }
 
 function parseStripeSignature(sigHeader) {
@@ -92,15 +105,13 @@ export function verifyStripeWebhook(rawBodyBuffer, sigHeader, secret, options = 
   const eventId = requiredId(event.id, 'event id');
   const metadata = session.metadata;
   if (metadata !== undefined && metadata !== null && !plain(metadata)) invalid('checkout metadata must be a plain object');
-  const orderRef = session.client_reference_id ?? metadata?.gitbills_ref;
-  if (typeof orderRef !== 'string' || !ORDER_REF_RE.test(orderRef)) invalid('checkout order reference is invalid');
-  if (session.client_reference_id != null && metadata?.gitbills_ref != null
-      && session.client_reference_id !== metadata.gitbills_ref)
-    invalid('checkout order references disagree');
+  const orderRef = orderReference([session.client_reference_id, metadata?.order_ref, metadata?.gitbills_ref],
+    'checkout order reference is invalid', 'checkout order references disagree');
   if (!Number.isSafeInteger(session.amount_total) || session.amount_total < 0)
     invalid('checkout amount_total must be an exact number of cents');
   if (session.currency !== 'usd') invalid('checkout currency must be usd');
   return {rail: 'stripe', event_id: eventId, order_ref: orderRef,
+    ...(orderKind(orderRef) === 'probe_request' ? {order_kind: 'probe_request'} : {}),
     amount_total: session.amount_total, currency: session.currency};
 }
 
@@ -119,13 +130,14 @@ export function verifyBtcpayWebhook(rawBodyBuffer, sigHeader, secret) {
   const deliveryId = requiredId(event.deliveryId, 'deliveryId');
   const invoiceId = requiredId(event.invoiceId, 'invoiceId');
   if (!plain(event.metadata)) invalid('invoice metadata must be a plain object');
-  const orderRef = event.metadata.orderId;
-  if (typeof orderRef !== 'string' || !ORDER_REF_RE.test(orderRef)) invalid('invoice orderId is invalid');
+  const orderRef = orderReference([event.orderId, event.metadata.order_ref, event.metadata.orderId],
+    'invoice orderId is invalid', 'invoice order references disagree');
   const amountSats = event.metadata.amount_sats;
   if (!Number.isSafeInteger(amountSats) || amountSats < 1)
     invalid('invoice amount_sats must be an exact positive integer');
   return {rail: 'lightning', event_id: deliveryId, invoice_id: invoiceId,
-    order_ref: orderRef, amount_sats: amountSats};
+    order_ref: orderRef,
+    ...(orderKind(orderRef) === 'probe_request' ? {order_kind: 'probe_request'} : {}), amount_sats: amountSats};
 }
 
 function restore(state, key, had, previous) {
@@ -171,6 +183,8 @@ function normalizedPayment(paymentEvent) {
 export function recordVerifiedPayment(pilot, paymentEvent) {
   if (!pilot || !plain(pilot.s)) invalid('pilot state is invalid');
   const payment = normalizedPayment(paymentEvent), state = pilot.s;
+  // Probe verification has no persisted request collection or fulfillment route yet.
+  if (orderKind(payment.orderRef) === 'probe_request') throw new PilotError('not_found', 'not found', 404);
   const targetKey = payment.orderRef.startsWith('vq_') ? 'gitbills_quotes' : 'gitbills_launches';
   const targetIdKey = targetKey === 'gitbills_quotes' ? 'quote_id' : 'launch_id';
   const targets = Array.isArray(state[targetKey]) ? state[targetKey] : [];

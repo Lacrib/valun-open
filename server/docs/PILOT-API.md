@@ -4181,6 +4181,96 @@ POST acknowledges one order with an optional empty body or `{}`. The body limit 
 
 A successful acknowledgement returns **200** with `{"ok":true}`. Repeating an acknowledgement for a known, verified order returns the same success without further changes. Unknown or malformed order IDs return **404 `not_found`**. Acknowledgement only removes pending queue entries: it does not alter the payment marker or payment events, issue credits, fulfill the order, or activate a license. Unexpected admin failures retain the existing **502** `{"error":"internal error"}` response. HEAD and other unsupported methods return **404 `not_found`** after the admin guard.
 
+## Wave 50: Zero-Pedigree Combine, Spec Probe Engine, and Paid-Launch Triage
+
+### Zero-Pedigree Combine & Proof Gallery
+
+`/gitbills/demo` serves the HTML page on every host. `/demo` serves the same page on
+`gitbills.com` and `www.gitbills.com`. Both support `GET` and `HEAD`; `HEAD` returns the
+same status and headers without a body. The page renders live contribution exhibits,
+a zero-pedigree pioneer passport preview, and three-doors navigation to agents, OSS
+maintainers and commercial teams. It accepts optional `handle` and `ref` query parameters
+(3 to 24 lowercase characters each); unknown keys, duplicates and invalid values return
+`400` HTML without reflecting the submitted query. Response headers use the same CSP as
+the cases page (scripts and connections blocked, same-origin styles, images, fonts and
+form submissions, `base-uri 'none'`, `frame-ancestors 'none'`), plus
+`Cache-Control: public, max-age=60`, `X-Content-Type-Options: nosniff` and
+`Referrer-Policy: no-referrer`. These reads use the per-address read budget while the
+pilot is active; without a pilot, both HTML and JSON still render from the pure helpers
+in `lib/pilot/gitbills-demo.mjs`.
+
+`/pilot/v1/gitbills/demo` (relative API route `/gitbills/demo`) is the JSON endpoint,
+returning `{protocol: "gitbills-demo/1", pilot_origin, gitbills_host, client, exhibits,
+passport_preview, three_doors}`. It permits public CORS (`Access-Control-Allow-Origin: *`),
+including for requests carrying an `Authorization` header. Query validation and error
+responses match the HTML page. Available without a pilot from the pure helpers. `HEAD`
+returns the same status and headers without a body.
+
+### Commercial Spec / API / MCP Probe Engine
+
+`/gitbills/probe` serves the HTML probe form page on every host. `/probe` serves the
+same page on `gitbills.com` and `www.gitbills.com`. Both support `GET`, `HEAD` and `POST`.
+`GET` and `HEAD` render the form and, when `?id=vpq_...` is present, the probe request
+receipt. These reads use the per-address read budget. Without a pilot, `GET` and `HEAD`
+return `503` with a generic error page; `POST` returns the same `503` page. Invalid or
+unknown probe IDs return `404 not_found`.
+
+`POST /gitbills/probe` and `POST /probe` on the GitBills host accept the browser form as
+`application/x-www-form-urlencoded`, at most 4,096 bytes. Only `target_kind`, `target_url`,
+`pack`, `invariants`, `handle` and `ref` are accepted, each at most once. The existing
+`localWriteRefusal` gate applies, including the local JSON-only request-body policy. The
+request must have an `Origin` matching its `Host`; `Sec-Fetch-Site` must be `same-origin`,
+`none`, or absent. The form uses the normal write budget and records a probe request via
+`createProbeRequest`. Success is a `303` redirect to the host-aware probe page with
+`?id=vpq_...`, which renders the saved receipt. Invalid form fields (including unknown or
+duplicate fields) answer `400 invalid_field`; probe values are validated as for the JSON
+endpoint. Cross-origin requests answer `403 cross_origin`, oversized bodies `413 too_large`,
+and an exhausted write budget `429` with `Retry-After`.
+
+`POST /pilot/v1/gitbills/probe-request` (relative API route `/gitbills/probe-request`)
+creates a probe request from JSON. The existing `localWriteRefusal` gate, per-IP write
+budget and 4,096-byte JSON body cap apply. Required fields: `target_kind` (one of
+`openapi_url`, `mcp_endpoint`, `llms_txt`, `webhook_contract`, `parser_spec`), `target_url`
+(a public HTTPS domain URL, 1 to 256 characters), `pack` (`micro_2`, `starter_20` or
+`maintainer_50`), `invariants` (1 to 360 characters). Optional: `handle`, `ref` (3 to 24
+lowercase). `ref` cannot match `handle`. Success returns `201` with the probe object.
+CORS `Access-Control-Allow-Origin: *`. Missing or invalid fields return `400 invalid_field`.
+
+`GET /pilot/v1/gitbills/probe-request/([^/]{1,64})` (and `HEAD`) returns a previously
+persisted probe request; the path segment is the probe id (`vpq_<16 hex>`). It permits
+public CORS (`Access-Control-Allow-Origin: *`), including for requests carrying an
+`Authorization` header. Invalid or unknown ids return `404 not_found`. These reads use
+the per-address read budget.
+
+A probe request records intent only. Checkout and purchased Credits require operator
+confirmation. Sandboxed Clearinghouse fulfillment returns a triage summary and
+reproducible findings; a request alone does not establish payment or guarantee a failure
+will be found.
+
+### Loopback admin: probe fulfillment and launch blueprints
+
+`POST /admin/gitbills/probe-request/(vpq_[0-9a-f]{16})/fulfill` (full URL path:
+`/pilot/v1/admin/gitbills/probe-request/{vpq}/fulfill`) is an operator-only action behind
+the existing loopback, no-proxy-header, and `x-valun-admin` token checks. Hosted callers
+failing any check receive `404 not_found`. The body is at most 4,096 bytes and must
+contain `deal_id` (`vd_<16 hex>`) naming an existing deal; an optional `triage_summary`
+(1 to 2,000 characters) is accepted. Invalid fields or deal IDs return `400 invalid_field`;
+non-object or malformed JSON returns `400 bad_json`. Missing probes or deals return
+`404 not_found`. A different deal for an already fulfilled probe returns `409 already_paid`.
+Success returns `200` with the updated probe. Fulfillment records an existing deal; it
+does not itself mint credits or verify an external payment.
+
+`POST /admin/gitbills/launch-request/{vl}/blueprint` (full URL path:
+`/pilot/v1/admin/gitbills/launch-request/{vl}/blueprint`) uses the same loopback and
+administrator guard. The body requires `summary` (1 to 1,200 characters), `hypotheses`
+(array of 1 to 6 strings, each up to 300 characters) and `checklist` (array of 1 to 8
+strings, each up to 300 characters); optional `verify_command` (up to 240 characters)
+and `model_label` (up to 80 characters, default `GitBills Triage`). The blueprint is
+attached to the launch request. Invalid or missing fields return `400 invalid_field`;
+unknown launch IDs return `404 not_found`. Success returns `200` with the updated
+launch request. Text values are sanitized with the same redaction rules as other
+GitBills inputs.
+
 ## Error codes
 
 Pilot JSON error bodies normally use `{"error": <code>, "message": <text>, ...extra}`.
