@@ -63,7 +63,7 @@ from valun import harness as vharness     # noqa: E402
 from valun import payout_watch as vpw     # noqa: E402
 from valun import presentment as vpr      # noqa: E402
 
-MODES = ('gate-pr', 'audit-pr', 'verify-bundles', 'payout-watch')
+MODES = ('gate-pr', 'audit-pr', 'verify-bundles', 'payout-watch', 'claim-status')
 STICKY_MARKER = '<!-- valun-pr-gate -->'
 STICKY_AUDIT_MARKER = '<!-- valun-pr-audit -->'
 STICKY_AUTHORS = ('github-actions[bot]',)
@@ -520,9 +520,29 @@ def run_audit_pr(env, out, *, gh_client=None):
     claim_v = claim.get('claim') if claim.get('ok') is True else None
     secret_values = [env.get('INPUT_GITHUB_TOKEN'), env.get('GITHUB_TOKEN')]
     summary_text = redact(json.dumps(summary, sort_keys=True, ensure_ascii=True), secret_values)
+    sarif_rel = env.get('INPUT_SARIF_FILE') or ''
+    sarif_written = ''
+    if sarif_rel:
+        from valun import audit_formats as vaf
+        _safe_relative(sarif_rel, 'sarif-file')
+        ws = _workspace(env)
+        sarif_full = os.path.join(ws, sarif_rel)
+        if os.path.islink(sarif_full) or (hasattr(os.path, 'isjunction') and os.path.isjunction(sarif_full)):
+            raise ActionError('unsafe_path', 'sarif-file is a symbolic link')
+        sarif_path = os.path.realpath(sarif_full)
+        if not _inside(ws, sarif_path):
+            raise ActionError('unsafe_path', 'sarif-file resolves outside the workspace')
+        sarif_obj = vaf.to_sarif(report, workspace_root=ws)
+        sarif_text = json.dumps(sarif_obj, indent=2, sort_keys=True)
+        os.makedirs(os.path.dirname(sarif_path), exist_ok=True)
+        with open(sarif_path, 'w', encoding='utf-8') as f:
+            f.write(sarif_text)
+        sarif_written = sarif_rel
     outputs = {'ok': 'true' if report['verdict'] == 'clean' else 'false', 'mode': 'audit-pr',
                'verdict': report['verdict'], 'bond-id': bond_id or '', 'claim': claim_v or '', 'verified-count': '',
                'summary-json': summary_text}
+    if sarif_written:
+        outputs['sarif-path'] = sarif_written
     write_outputs(env.get('GITHUB_OUTPUT'), outputs)
     append_summary(env.get('GITHUB_STEP_SUMMARY'), md + f"\n\n_Valun Action audit-pr: verdict `{report['verdict']}`; "
                    f"comment {comment['comment_status']}._\n", secret_values)
@@ -925,6 +945,36 @@ def run_payout_watch(env, out, *, client_factory=None, gh_client=None):
     return code
 
 
+# ---------- claim-status ----------
+def run_claim_status(env, out, *, gh_client=None):
+    repo = env.get('GITHUB_REPOSITORY') or ''
+    if not vpr.repo_ok(repo):
+        raise ActionError('bad_input', 'GITHUB_REPOSITORY is not owner/repo')
+    issue_str = env.get('INPUT_ISSUE_NUMBER') or ''
+    if not _PR_NUMBER_RE.fullmatch(issue_str):
+        raise ActionError('bad_input', 'issue-number is a whole number from 1')
+    issue = int(issue_str)
+    server = _server(env)
+    claimant = env.get('INPUT_CLAIMANT') or None
+    gh = _gh_client(env, gh_client)
+    c = vc.Client(_AnonStore(), server)
+    try:
+        result = vgh.inspect_claim_status(c, gh, repo, issue, claimant=claimant)
+    except vc.ValunError as e:
+        raise ActionError(e.code, str(e), 1) from None
+    stage = result.get('stage', '')
+    secret_values = [env.get('INPUT_GITHUB_TOKEN'), env.get('GITHUB_TOKEN')]
+    summary_text = redact(json.dumps(result, sort_keys=True, ensure_ascii=True), secret_values)
+    outputs = {'ok': 'true', 'mode': 'claim-status', 'verdict': stage,
+               'summary-json': summary_text}
+    write_outputs(env.get('GITHUB_OUTPUT'), outputs)
+    md = f"## Valun Action: claim-status\n\nBounty claim on {vgh.md_code(repo + '#' + str(issue), 120)}: " \
+         f"stage {vgh.md_code(stage, 40)}.\n"
+    append_summary(env.get('GITHUB_STEP_SUMMARY'), md, secret_values)
+    print(f"valun claim-status: {repo}#{issue} stage {stage}", file=out)
+    return 0
+
+
 # ---------- entry point ----------
 def main(env=None, out=None, **deps):
     env = os.environ if env is None else env
@@ -938,6 +988,8 @@ def main(env=None, out=None, **deps):
             return run_gate_pr(env, out, **{k: v for k, v in deps.items() if k in ('gh_client', 'valun_client')})
         if mode == 'audit-pr':
             return run_audit_pr(env, out, **{k: v for k, v in deps.items() if k in ('gh_client',)})
+        if mode == 'claim-status':
+            return run_claim_status(env, out, **{k: v for k, v in deps.items() if k in ('gh_client',)})
         if mode == 'verify-bundles':
             return run_verify_bundles(env, out)
         return run_payout_watch(env, out, **{k: v for k, v in deps.items() if k in ('gh_client', 'client_factory')})
