@@ -127,7 +127,19 @@ class DispatchAgent(agent.ValunAgent):
         return types.SimpleNamespace(state={'network': schemas.TESTNET, 'participant_id': 'offline'}, unit='nanoERG')
 
 
+def _json_wire_numbers(v):
+    """JSON text over stdio turns integral floats (1.0, -0.0) into JS integers."""
+    if isinstance(v, float) and math.isfinite(v) and -MAX_SAFE <= v <= MAX_SAFE and int(v) == v:
+        return int(v)
+    if isinstance(v, list):
+        return [_json_wire_numbers(x) for x in v]
+    if isinstance(v, dict):
+        return {k: _json_wire_numbers(x) for k, x in v.items()}
+    return v
+
+
 def evaluate(c, spy):
+    c = _json_wire_numbers(c)
     name, a = c['name'], copy.deepcopy(c.get('args'))
     for k in c.get('undefined', []):
         if isinstance(a, dict):

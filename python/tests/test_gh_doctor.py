@@ -12,6 +12,7 @@ from datetime import datetime, timezone
 import io
 import json
 import os
+import re
 from pathlib import Path
 import shutil
 import stat
@@ -411,7 +412,7 @@ class DoctorTests(unittest.TestCase):
 
     def test_full_commit_pin_is_accepted(self):
         opts = options()
-        opts['files'][WORKFLOW] = opts['files'][WORKFLOW].replace('@v0.8.29', '@' + 'a' * 40)
+        opts['files'][WORKFLOW] = re.sub(r'@v\d+\.\d+\.\d+', '@' + 'a' * 40, opts['files'][WORKFLOW])
         self.assert_grade(opts, 'ready')
 
     def test_comments_cannot_forge_missing_trigger(self):
@@ -611,7 +612,7 @@ class DoctorTests(unittest.TestCase):
             elif change == 'signature':
                 opts['bills'][0]['title'] += ' changed'
             elif change == 'unsafe':
-                opts['files'][WORKFLOW] = opts['files'][WORKFLOW].replace('@v0.8.29', '@main')
+                opts['files'][WORKFLOW] = re.sub(r'@v\d+\.\d+\.\d+', '@main', opts['files'][WORKFLOW])
             elif change == 'badge':
                 opts['files']['README.md'] = 'No badge yet.'
             elif change == 'expiry':
@@ -662,10 +663,10 @@ def _unsafe_workflow_test(transform):
 
 
 for _name, _transform in {
-    'moving_main_pin': lambda text: text.replace('@v0.8.29', '@main'),
-    'moving_major_pin': lambda text: text.replace('@v0.8.29', '@v0'),
-    'short_sha_pin': lambda text: text.replace('@v0.8.29', '@abcdef0'),
-    'expression_pin': lambda text: text.replace('@v0.8.29', '@${{ github.event.pull_request.head.sha }}'),
+    'moving_main_pin': lambda text: re.sub(r'@v\d+\.\d+\.\d+', '@main', text),
+    'moving_major_pin': lambda text: re.sub(r'@v\d+\.\d+\.\d+', '@v0', text),
+    'short_sha_pin': lambda text: re.sub(r'@v\d+\.\d+\.\d+', '@abcdef0', text),
+    'expression_pin': lambda text: re.sub(r'@v\d+\.\d+\.\d+', '@${{ github.event.pull_request.head.sha }}', text),
     'checkout_action': lambda text: text + '      - uses: actions/checkout@' + 'a' * 40 + '\n',
     'shell_step': lambda text: text + '      - run: echo unsafe\n',
     'unrelated_action': lambda text: text + '      - uses: example/action@v1.2.3\n',
