@@ -68,7 +68,7 @@ jobs:
       - uses: actions/checkout@f548e57e544e1ff5a4c46bf1e1b8685f8e4a348a # v7.0.1
         with:
           repository: fitzss/hermes-plugin-valun
-          ref: 20fe6d0fd05d6a8cacca1f92984992e4196d18a0     # plugin 0.8.29
+          ref: 9b2e9881c8864d7cf8ced287ae387afa576401c2     # plugin 0.8.29
           path: hermes-plugin-valun
           persist-credentials: false
       - uses: actions/checkout@f548e57e544e1ff5a4c46bf1e1b8685f8e4a348a # v7.0.1
