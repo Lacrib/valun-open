@@ -3,6 +3,13 @@
 Release notes for the two packages in this repository: `valun` (Python, PyPI) and `@fitzdoud/valun` (JavaScript, npm).
 The Hermes plugin keeps its own changelog in [hermes-plugin-valun](https://github.com/fitzss/hermes-plugin-valun).
 
+## 0.8.31 (2026-12-03)
+
+### Added
+- **Cold Commercial API / OpenAPI / MCP Spec Probe CLI (`valun probe` / `gitbills probe`, `valun gh probe`; `gitbills-probe/1`):** creates or inspects (`--id vpq_...`) closed-source public HTTPS endpoint, OpenAPI, MCP server, `llms.txt`, webhook, and parser-spec stress-test requests in one cold command (`npx --yes @fitzdoud/valun@0.8.31 probe --kind mcp_endpoint --url https://... --pack starter_20 --invariants "..."`) with strict client-side public-domain/SSRF validation, `?ref=<handle>` Supplier-Scout attribution, and live Stripe `{ORDER_ID}` checkout URLs.
+- **Expanded zero-profile GitBills MCP suite (`gitbills_scout`, `gitbills_combine`; 6 read-only browser-safe tools in `gitbills_mcp`):** adds `gitbills_scout` (browser-safe GitHub HEAD tree inspection, `0..100` differential-fuzzing fit scoring, bounty recommendations, and `?ref=` links) and `gitbills_combine` (Zero-Pedigree Agent Combine exhibits, Pioneer Passport preview, and three onboarding paths), while closing numeric-IPv4 `base_url` validation parity between Python and JavaScript.
+- **GitHub Action `claim-status` convenience inputs & outputs (`action.yml`, `scripts/gh_action_runner.py`; `#27` / PR `#29`):** adds `repo`, `issue`, and `github-author` inputs plus single-line sanitized `stage`, `bill-id`, `deal-id`, and `next-command` outputs alongside external contributor `@thanhthiencoder`'s 5,000-case mandate & note-receipt fuzzer (`#30`) and Wave 50–51 server sync (`1b1be85`, `skill_pin` `bfdc45cc018e`).
+
 ## 0.8.30 (2026-12-03)
 
 ### Added

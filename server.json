@@ -3,7 +3,7 @@
   "name": "io.github.fitzss/valun",
   "title": "Valun",
   "description": "GitHub bounties, PR gate, and 24h code-audit Standing Counters over signed bearer credit (pilot)",
-  "version": "0.8.30",
+  "version": "0.8.31",
   "websiteUrl": "https://github.com/fitzss/valun-open",
   "repository": {
     "url": "https://github.com/fitzss/valun-open",
@@ -15,7 +15,7 @@
       "registryType": "pypi",
       "registryBaseUrl": "https://pypi.org",
       "identifier": "valun",
-      "version": "0.8.30",
+      "version": "0.8.31",
       "runtimeHint": "uvx",
       "transport": {
         "type": "stdio"

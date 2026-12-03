@@ -27,7 +27,7 @@ import {NETWORKS, TESTNET} from './protocol.js';
 import {cpLength, cpSlice, splitWords, strip} from './py.js';
 
 export const MARKER_SCAN_MAX = 65_536;
-export const CLIENT_PIN = 'valun==0.8.30';
+export const CLIENT_PIN = 'valun==0.8.31';
 export const GITHUB_API = 'https://api.github.com';
 export const GITHUB_HOST = 'api.github.com';
 export const GITHUB_ANSWER_MAX = 4_000_000;
