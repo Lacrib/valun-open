@@ -334,14 +334,20 @@ export function priorMessage(issuerPk, recipientPk, priorTotal, priorTimestamp, 
  * entry of neither form: a prior slot is never signed as an 80-byte note message.
  */
 export function slotMessages(toSign, trackerNftId, denomination) {
+  if (!Array.isArray(toSign)) throw valueError('to_sign must be a list of slot entries');
   const out = {};
   for (const x of toSign) {
+    if (!Array.isArray(x) || !x.length) throw valueError('a to_sign entry must be a non-empty list');
     const prior = typeof x[0] === 'string' && x[0].endsWith(':prior');
     if (x.length !== (prior ? 6 : 5)) {
       throw valueError('a to_sign entry is (slot, issuer, recipient, total, ts) for a new slot and '
         + '(slot, issuer, recipient, prior_total, ts, prior_timestamp) for a prior slot');
     }
     const [s, i, r, t, ts] = x;
+    if (typeof s !== 'string') throw valueError('a slot key must be text');
+    if (!nat(t) || !nat(ts) || (prior && !nat(x[5]))) {
+      throw new basis.SignatureError('slot numbers must be non-negative safe whole numbers');
+    }
     put(out, s, prior ? priorMessage(i, r, t, x[5], ts, trackerNftId, denomination) : message(i, r, t, ts, trackerNftId, denomination));
   }
   return out;
@@ -423,6 +429,10 @@ export function dealContext(terms, termsHash, deliverableSha256 = null, delivere
  * 'unknown', 'alive', 'dead' or 'unread' (see the Python docstring).
  */
 export function attemptOutcome(attempt, nowMs, state = null) {
+  if (!(isDict(attempt) && nat(get(attempt, 'timestamp')) && nat(get(attempt, 'total'))
+      && nat(nowMs) && (state === null || isDict(state) && nat(get(state, 'timestamp')) && nat(get(state, 'total'))))) {
+    throw valueError('attempt, clock and state numbers must be non-negative safe whole numbers');
+  }
   const outcome = get(attempt, 'outcome');
   if (outcome === 'applied') return 'applied';
   const T = item(attempt, 'timestamp'), total = item(attempt, 'total');
