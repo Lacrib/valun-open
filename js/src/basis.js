@@ -223,6 +223,7 @@ export function ergoProveDlog(message, secret, options = {}) {
 export function ergoVerifyDlog(proof, message, pk) {
   try {
     if (!(proof instanceof Uint8Array) || proof.length !== 56) return false;
+    if (!(message instanceof Uint8Array)) return false;
     const X = decompress(toBytes(pk, 'public key'));
     const e = proof.subarray(0, 24), z = bytesToBigInt(proof.subarray(24));
     if (z >= N) return false;

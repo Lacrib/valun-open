@@ -60,6 +60,7 @@ export function extractText(description) {
 }
 
 export function textStats(text) {
+  if (typeof text !== 'string') throw new PyError('AttributeError', `'${typeName(text)}' object has no attribute 'split'`);
   const words = splitWords(text);
   const freq = new Map();
   for (const w of words) {
@@ -68,12 +69,28 @@ export function textStats(text) {
   }
   let characters = 0;
   for (const _ of text) characters++;
-  return {words: words.length, characters, lines: lineCount(text), unique_words: freq.size, sha256: sha256Hex(text),
+  return {words: words.length, characters, lines: lineCount(text), unique_words: freq.size, sha256: sha256Hex(strictUtf8(text)),
     top_words: [...freq].sort((a, b) => b[1] - a[1] || cmpCodePoints(a[0], b[0])).slice(0, 10).map(([w, n]) => [w, n])};
 }
 
 export function notary(text) {
-  return {sha256: sha256Hex(text), bytes: utf8(text).length};
+  const bytes = strictUtf8(text);
+  return {sha256: sha256Hex(bytes), bytes: bytes.length};
+}
+
+// Python's str.encode('utf-8') refuses lone surrogates; TextEncoder otherwise silently replaces them with U+FFFD.
+// A valid surrogate pair is one code point and is not matched by this Unicode-mode expression.
+function strictUtf8(text) {
+  if (typeof text !== 'string') throw new PyError('AttributeError', `'${typeName(text)}' object has no attribute 'encode'`);
+  const bad = /[\ud800-\udfff]+/u.exec(text);
+  if (bad) {
+    const start = [...text.slice(0, bad.index)].length;
+    const what = bad[0].length === 1
+      ? `character '\\u${bad[0].charCodeAt(0).toString(16)}' in position ${start}`
+      : `characters in position ${start}-${start + bad[0].length - 1}`;
+    throw new PyError('UnicodeEncodeError', `'utf-8' codec can't encode ${what}: surrogates not allowed`);
+  }
+  return utf8(text);
 }
 
 export const COMPUTE = Object.freeze({'text-stats': textStats, notary});
