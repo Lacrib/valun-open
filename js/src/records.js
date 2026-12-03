@@ -1060,7 +1060,9 @@ export function mandateStatements(bodyOrHash, {recorded_at, revoked_at, deal_id,
  * a malformed string (in these words, not the engine's), and nesting deeper than MANDATE_JSON_DEPTH; throws ValueError.
  * records._strict_json is its port: the same grammar and the same words. */
 const MANDATE_JSON_DEPTH = 24;
+const UNPAIRED_SURROGATE = /[\uD800-\uDBFF](?![\uDC00-\uDFFF])|(?<![\uD800-\uDBFF])[\uDC00-\uDFFF]/;
 function strictJson(input) {
+  if (UNPAIRED_SURROGATE.test(input)) throw valueError('invalid JSON string');
   let pos = 0;
   const ws = () => { while (/[\t\n\r ]/.test(input[pos] ?? '\0')) pos++; };
   const string = () => {
