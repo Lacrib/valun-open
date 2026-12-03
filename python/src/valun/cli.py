@@ -41,11 +41,13 @@ private file, --owner-token-file or $HOME/valun-owner-token-HANDLE.txt, and show
 """
 import argparse
 import getpass
+import http.client
 import json
 import os
 import re
 import sys
 import time
+import unicodedata
 import urllib.error
 import urllib.parse
 import urllib.request
@@ -5579,6 +5581,24 @@ def _add_hunt(parser):
     parser.add_argument('--json', action='store_true', help='print the verified bounty report as JSON')
 
 
+_PROBE_KINDS = ('openapi_url', 'mcp_endpoint', 'llms_txt', 'webhook_contract', 'parser_spec')
+_PROBE_PACKS = ('starter_20', 'maintainer_50', 'micro_2')
+_PROBE_MAX_BYTES = 2 * 1024 * 1024
+_PROBE_ID_RE = re.compile(r'vpq_[0-9a-f]{16}')
+_PROBE_HANDLE_RE = re.compile(r'[a-z][a-z0-9_-]{2,23}')
+
+
+def _add_probe(parser):
+    parser.add_argument('--kind', choices=_PROBE_KINDS, default='openapi_url', help='public target kind')
+    parser.add_argument('--url', metavar='URL', help='public HTTPS domain URL (required when creating a request)')
+    parser.add_argument('--pack', choices=_PROBE_PACKS, default='starter_20', help='Credits pack (default: starter_20)')
+    parser.add_argument('--invariants', help='pass/fail invariants, 1-360 characters (required when creating a request)')
+    parser.add_argument('--handle', help='your optional contributor handle')
+    parser.add_argument('--ref', help='optional Scout referral handle')
+    parser.add_argument('--id', metavar='PROBE_ID', help='read an existing vpq_<16 hex> request; takes precedence over --url')
+    parser.add_argument('--json', action='store_true', help='print the receipt as compact JSON')
+
+
 def _add_wave33(sub):
     """Wave 33 (0.8.21; WIRE-SPEC sections 1-5): Standing Redemption Counters, presentments, protests, bounty bills,
     `valun gh` and the sandboxed verification harness."""
@@ -5715,6 +5735,8 @@ def _add_wave33(sub):
     gs = g.add_subparsers(dest='action', required=True, parser_class=_CommandParser)
     _add_hunt(gs.add_parser('hunt', help='find ranked, verified open GitBills; no profile needed',
                            server_help='the public bounty server (default: https://valun.tech)'))
+    _add_probe(gs.add_parser('probe', help='request or read a public API/spec probe; no profile needed',
+                            server_help='probe server (default: VALUN_SERVER, else https://valun.tech)'))
     gdr = gs.add_parser('doctor', help='cold repository readiness check (no profile required)',
                          server_help='the Valun server (default: https://valun.tech)')
     gdr.add_argument('--dir', default=None, metavar='DIR', help='local repository directory')
@@ -7013,7 +7035,162 @@ def cmd_gh(args):
     return {'bounty': _gh_bounty, 'award': _gh_award, 'gate-pr': _gh_gate, 'payout-claim': _gh_payout,
             'payout-watch': _gh_payout_watch, 'accept-payout': _gh_accept_payout, 'init': _gh_init,
             'claim-status': _gh_claim_status, 'audit-pr': _gh_audit_pr, 'hunt': cmd_hunt,
-            'doctor': _gh_doctor, 'scout': cmd_scout}[args.action](args)
+            'doctor': _gh_doctor, 'scout': cmd_scout, 'probe': cmd_probe}[args.action](args)
+
+
+def _probe_invisible(ch):
+    # Unicode Default_Ignorable_Code_Point includes these non-Cf ranges too.
+    n = ord(ch)
+    return (unicodedata.category(ch) in ('Cc', 'Cf', 'Cs', 'Zl', 'Zp')
+            or n in (0x034f, 0x3164, 0xffa0)
+            or any(lo <= n <= hi for lo, hi in ((0x115f, 0x1160), (0x17b4, 0x17b5),
+                   (0x180b, 0x180f), (0x2060, 0x206f), (0xfe00, 0xfe0f), (0xfff0, 0xfff8),
+                   (0x1bca0, 0x1bca3), (0x1d173, 0x1d17a), (0xe0000, 0xe0fff))))
+
+
+def _probe_text(value, limit=2000):
+    text = vgh._hunt_text(str(value if value is not None else ''))
+    return ''.join(ch for ch in text if not _probe_invisible(ch))[:limit]
+
+
+def _probe_length(value):
+    """The API's JavaScript string limits count UTF-16 code units."""
+    return len(value.encode('utf-16-le', errors='surrogatepass')) // 2
+
+
+def _probe_target(value):
+    message = 'url must be a public HTTPS domain URL, 1 to 256 characters, without credentials or a fragment'
+    if (not isinstance(value, str) or not 1 <= _probe_length(value) <= 256
+            or any(ch.isspace() or _probe_invisible(ch) or ch in '<>"\'`\\#' for ch in value)):
+        raise ValueError(message)
+    try:
+        parts = urllib.parse.urlsplit(value)
+        if parts.scheme != 'https' or not parts.netloc or '@' in parts.netloc:
+            raise ValueError(message)
+        # WHATWG URL decodes the host before checking it, including encoded IP spellings.
+        host = urllib.parse.unquote(parts.hostname or '', errors='strict')
+        host = unicodedata.normalize('NFKC', host.translate(str.maketrans('\u3002\uff0e\uff61', '...'))).lower()
+        labels = []
+        for label in host.split('.'):
+            # IDNA's prohibited-codepoint checks also reject decoded replacement characters,
+            # noncharacters and labels consisting solely of ignored characters.
+            label.encode('idna')
+            if (not label or unicodedata.category(label[0]).startswith('M')
+                    or any(unicodedata.category(ch) == 'Cn' for ch in label)):
+                raise ValueError(message)
+            labels.append(label if label.isascii() else 'xn--' + label.encode('punycode').decode('ascii'))
+        host = '.'.join(labels)
+        if (len(host) > 253 or len(labels) < 2 or not re.fullmatch(r'[a-z]{2,24}', labels[-1])
+                or labels[-1] in ('localhost', 'local', 'internal')
+                or any(not re.fullmatch(r'[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?', label) for label in labels)):
+            raise ValueError(message)
+        parts.port                         # Reject malformed or out-of-range ports before any request.
+        if ':' in parts.netloc and not re.fullmatch(r'[0-9]*', parts.netloc.rsplit(':', 1)[1]):
+            raise ValueError(message)
+        # The server canonicalizes once. Escaping Unicode here could expand a valid input
+        # beyond its 256-character input limit when the server validates it again.
+        return value
+    except (ValueError, UnicodeError):
+        raise ValueError(message) from None
+
+
+def _probe_options(args):
+    if args.kind not in _PROBE_KINDS or args.pack not in _PROBE_PACKS:
+        raise ValueError('kind and pack must name supported probe options')
+    if args.id is not None and not _PROBE_ID_RE.fullmatch(args.id):
+        raise ValueError('id must be vpq_ followed by 16 lowercase hexadecimal characters')
+    target = _probe_target(args.url) if args.url is not None else None
+    invariants = args.invariants.strip() if args.invariants is not None else None
+    if invariants is not None and (not _probe_text(invariants).strip() or _probe_length(args.invariants) > 360):
+        raise ValueError('invariants must be 1 to 360 characters')
+    for field in ('handle', 'ref'):
+        value = getattr(args, field)
+        if value is not None and not _PROBE_HANDLE_RE.fullmatch(value):
+            raise ValueError(field + ' must be 3 to 24 lowercase letters, digits, underscores or hyphens, starting with a letter')
+    if args.handle is not None and args.handle == args.ref:
+        raise ValueError('ref cannot match your own handle')
+    if args.id is None and (target is None or invariants is None):
+        raise ValueError('--url and --invariants are required when creating a probe request')
+    server = vgh._hunt_server(args.server if args.server is not None
+                             else os.environ.get('VALUN_SERVER', 'https://valun.tech'))
+    body = {'target_kind': args.kind, 'target_url': target, 'pack': args.pack, 'invariants': invariants}
+    body.update({field: getattr(args, field) for field in ('handle', 'ref') if getattr(args, field) is not None})
+    return server, body
+
+
+def _probe_request(server, probe_id, body):
+    url = server + '/pilot/v1/gitbills/probe-request' + ('/' + probe_id if probe_id is not None else '')
+    headers = {'Accept': 'application/json'}
+    data = None
+    if probe_id is None:
+        data = json.dumps(body, ensure_ascii=True, separators=(',', ':')).encode('utf-8')
+        headers['Content-Type'] = 'application/json'
+    request = urllib.request.Request(url, data=data, headers=headers, method='GET' if probe_id else 'POST')
+    try:
+        with vgh.github_opener().open(request, timeout=30) as response:
+            if response.geturl() != url or 300 <= response.status < 400:
+                raise vgh.GitHubError('redirected', 'probe server redirects are not followed')
+            if not 200 <= response.status < 300:
+                raise vgh.GitHubError('http_error', 'probe server returned HTTP ' + str(response.status))
+            length = response.headers.get('Content-Length')
+            if length is not None and length.isascii() and length.isdigit() and int(length) > _PROBE_MAX_BYTES:
+                raise vgh.GitHubError('too_large', 'probe response exceeds 2 MiB')
+            chunks, size = [], 0
+            while size <= _PROBE_MAX_BYTES:
+                chunk = response.read(min(65536, _PROBE_MAX_BYTES + 1 - size))
+                if not chunk:
+                    break
+                chunks.append(chunk)
+                size += len(chunk)
+            if size > _PROBE_MAX_BYTES:
+                raise vgh.GitHubError('too_large', 'probe response exceeds 2 MiB')
+        def invalid_constant(_value):
+            raise ValueError('non-JSON number')
+        def finite_float(value):
+            number = float(value)
+            if abs(number) == float('inf'):
+                raise ValueError('nonfinite JSON number')
+            return number
+        result = json.loads(b''.join(chunks).decode('utf-8'), parse_constant=invalid_constant, parse_float=finite_float)
+        if not isinstance(result, dict):
+            raise ValueError('not a JSON object')
+        return result
+    except urllib.error.HTTPError as error:
+        error.close()
+        code = 'redirected' if 300 <= error.code < 400 else 'http_error'
+        raise vgh.GitHubError(code, 'probe server returned HTTP ' + str(error.code)) from None
+    except (ValueError, UnicodeError, RecursionError):
+        raise vgh.GitHubError('bad_response', 'probe server did not return a valid JSON object') from None
+    except (OSError, urllib.error.URLError, http.client.HTTPException):
+        raise vgh.GitHubError('unreachable', 'could not read the probe server response') from None
+
+
+def cmd_probe(args):
+    """Public probe requests and receipts: no profile, token lookup, registration or local writes."""
+    try:
+        server, body = _probe_options(args)
+    except (ValueError, vgh.GitHubError) as error:
+        print('valun probe: ' + _probe_text(str(error)), file=sys.stderr)
+        return 2
+    try:
+        result = _probe_request(server, args.id, body)
+    except vgh.GitHubError as error:
+        print('valun probe: ' + _probe_text(str(error)), file=sys.stderr)
+        return 1
+    if args.json:
+        print(json.dumps(result, ensure_ascii=True, separators=(',', ':')))
+        return 0
+    cents, credits = vc.js_safe_int(result.get('price_usd_cents')), vc.js_safe_int(result.get('credits'))
+    price = f'${cents // 100}.{cents % 100:02d}' if cents is not None and cents >= 0 else 'price unavailable'
+    count = str(credits) if credits is not None and credits >= 0 else '?'
+    _print_encodable(f"Probe ID: {_probe_text(result.get('probe_id'), 100)} \u00b7 Status: {_probe_text(result.get('status'), 100)} "
+                     f"\u00b7 Pack: {_probe_text(result.get('pack'), 100)} ({price} \u00b7 {count} Credits)")
+    _print_encodable(f"Target: [{_probe_text(result.get('target_kind'), 100)}] {_probe_text(result.get('target_url'), 512)}")
+    if result.get('checkout_url'):
+        _print_encodable('Checkout URL: ' + _probe_text(result['checkout_url']))
+    if result.get('status') == 'fulfilled' and result.get('triage_summary'):
+        _print_encodable('Triage summary: ' + _probe_text(result['triage_summary']))
+    return 0
 
 
 def cmd_scout(args):
@@ -7842,6 +8019,8 @@ def main(argv=None):
     sub = p.add_subparsers(dest='cmd', parser_class=_CommandParser)
     _add_hunt(sub.add_parser('hunt', help='find ranked, verified open GitBills; no profile needed',
                             server_help='the public bounty server (default: https://valun.tech)'))
+    _add_probe(sub.add_parser('probe', help='request or read a public API/spec probe; no profile needed',
+                             server_help='probe server (default: VALUN_SERVER, else https://valun.tech)'))
     md = sub.add_parser('mandate', help='create, read, verify or revoke an owner-signed mandate')
     mds = md.add_subparsers(dest='action', required=True, parser_class=_CommandParser)
     mc = mds.add_parser('create', help='sign an owner grant and have the agent acknowledge and record it')
@@ -8162,7 +8341,7 @@ def main(argv=None):
                 'forum': cmd_forum, 'permissions': cmd_permissions, 'verify-skill': cmd_verify_skill, 'key': cmd_key,
                 'market': cmd_market, 'counter': cmd_counter, 'present': cmd_present, 'protest': cmd_protest,
                 'accept-presentment': cmd_accept_presentment, 'bill': cmd_bill, 'gh': cmd_gh,
-                'harness': cmd_harness, 'hunt': cmd_hunt, 'scout': cmd_scout}[args.cmd](args)
+                'harness': cmd_harness, 'hunt': cmd_hunt, 'scout': cmd_scout, 'probe': cmd_probe}[args.cmd](args)
     except ProfileUnreadable as e:      # doctor and status say it themselves; stderr: stdout carries `valun mcp`'s JSON
         print(f'valun {args.cmd}: {_unreadable_text(args, e)}', file=sys.stderr)
         return 1
