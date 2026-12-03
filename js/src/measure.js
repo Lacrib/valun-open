@@ -9,7 +9,7 @@
 // digits), so both implementations measure the same text the same way.
 
 import {without} from './fences.js';
-import {DIGIT, PyError, WS, ci, digitsInt, or, rstripChars, strip, truthy, typeName} from './py.js';
+import {DIGIT, PyError, WS, ci, digitsInt, iterate, or, rstripChars, strip, truthy, typeName} from './py.js';
 
 const S = `[${WS}]`;
 const URL_RE = new RegExp(`${ci('http')}${ci('s')}?://[^${WS}<>\\[\\]"'\`]+`, 'gu');
@@ -74,6 +74,7 @@ export function links(text) {
 
 /** The lower-cased host name of an http(s) URL, or ''. */
 export function hostOf(url) {
+  if (typeof url !== 'string') throw new PyError('TypeError', `expected string or bytes-like object, got '${typeName(url)}'`);
   const m = HOST_RE.exec(url);
   return m ? m[1].toLowerCase() : '';
 }
@@ -109,7 +110,9 @@ export function requirements(termsText) {
 
 /** The word count of each bullet or numbered item (its marker left out), or of each non-empty line if there are none. */
 export function itemWordCounts(text) {
-  const lines = text0(text).split(LINE_BREAK);
+  const value = or(text, '');
+  if (typeof value !== 'string') throw new PyError('AttributeError', `'${typeName(value)}' object has no attribute 'splitlines'`);
+  const lines = value.split(LINE_BREAK);
   const marked = [];
   for (const ln of lines) {
     const m = ITEM.exec(ln);
@@ -210,7 +213,7 @@ export function hostResolver(lookupAll) {
  * MAX_LINKS_CHECKED), looked up concurrently, waiting at most timeoutMs (default 4000) for all of them together.
  */
 export async function hostStatus(urls, resolveHost, {timeoutMs = 4000} = {}) {
-  const hosts = [...new Set(urls.map(hostOf).filter(Boolean))].slice(0, MAX_LINKS_CHECKED);
+  const hosts = [...new Set(iterate(urls).map(hostOf).filter(Boolean))].slice(0, MAX_LINKS_CHECKED);
   const result = new Map(hosts.map(h => [h, TIMED_OUT]));   // a Map, so a host called "__proto__" is kept like any other
   if (!hosts.length) return {};
   let open = true, timer, failure;
@@ -242,7 +245,7 @@ export async function measure(text, termsText, {checkHosts = true, resolveHost =
     const cap = req.max_words_per_item, counts = itemWordCounts(text);
     checks.push({requirement: `at most ${cap} words in each bullet or line`,
       measured: counts.length ? `${counts.length} items of ${counts.join(', ')} words` : 'no items',
-      met: counts.length > 0 && Math.max(...counts) <= cap});
+      met: counts.length > 0 && counts.every(n => n <= cap)});
   }
   if ('min_links' in req) {
     checks.push({requirement: `at least ${req.min_links} sources with links`, measured: `${found.length} distinct links`,
