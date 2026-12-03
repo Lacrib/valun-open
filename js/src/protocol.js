@@ -197,6 +197,7 @@ export function termsHash(terms) {
  * part that is not a string is refused (the Python client's statement() raises TypeError for one), never coerced —
  * coercion lets distinct inputs sign the same text (null, [] and '' all join as empty). */
 export function statement(kind, ...parts) {
+  if (typeof kind !== 'string') throw new TypeError('statement kind and parts are text');
   for (const p of parts) if (typeof p !== 'string') throw new TypeError('statement parts are text');
   return [`valun-pilot/${kind}/1`, ...parts].join('\n');
 }
