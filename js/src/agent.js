@@ -846,6 +846,27 @@ function required(a, keys, signs = true, words = null) {
   return keys.map(k => a[k]);
 }
 
+// Undefined object properties are omitted on the JSON wire; match that rule for direct calls too.
+function jsonArguments(value) {
+  if (Array.isArray(value)) {
+    const out = value.map(v => jsonArguments(v ?? null));
+    return out.every((v, i) => v === value[i]) ? value : out;
+  }
+  if (isDict(value)) {
+    const entries = Object.entries(value), kept = entries.filter(([, v]) => v !== undefined);
+    const out = kept.map(([k, v]) => [k, jsonArguments(v)]);
+    return out.length === entries.length && out.every(([k, v]) => v === value[k]) ? value : Object.fromEntries(out);
+  }
+  return value;
+}
+
+function portableNumbers(value) {
+  if (typeof value === 'number') return Number.isFinite(value) && Math.abs(value) <= Number.MAX_SAFE_INTEGER;
+  if (Array.isArray(value)) return value.every(portableNumbers);
+  if (isDict(value)) return Object.values(value).every(portableNumbers);
+  return true;
+}
+
 /**
  * The arguments of a call of the tool `name` (one of TOOL_NAMES), as its handler takes them: {} when there are none
  * (null or undefined), else the JSON object given, itself. Fix inbox #58: arguments that are not a JSON object, or that
@@ -859,14 +880,14 @@ function required(a, keys, signs = true, words = null) {
  */
 export function toolArguments(name, args, unit = UNIT) {
   const signs = !READ_ONLY_TOOLS.includes(name);
-  let a = args === null || args === undefined ? {} : args;
+  let a = args === null || args === undefined ? {} : jsonArguments(args);
   if (!isDict(a)) throw new ValunError('bad_arguments', 'the arguments are not a JSON object' + (signs ? '; nothing was signed' : ''));
   if (['valun_propose', 'valun_respond'].includes(name) && Object.hasOwn(a, 'supersedes')) {
     a = {...a};
     const alias = a.supersedes;
     delete a.supersedes;
     if (alias !== null && alias !== undefined) {
-      if (get(a, 'supersedes_deal_id') !== null && a.supersedes_deal_id !== alias) {
+      if (get(a, 'supersedes_deal_id') !== null && !pyEq(a.supersedes_deal_id, alias)) {
         throw new ValunError('bad_arguments', 'supersedes and supersedes_deal_id must name the same target; nothing was signed');
       }
       a.supersedes_deal_id = alias;
@@ -898,6 +919,8 @@ export function toolArguments(name, args, unit = UNIT) {
   if (name === 'valun_propose' || (name === 'valun_respond' && ['accept', 'counter'].includes(get(a, 'action')))) {
     settlementArguments(name, a);
   }
+  if (!portableNumbers(a)) throw new ValunError('bad_arguments', 'arguments contain a number outside the safe integer range'
+    + (signs ? '; nothing was signed' : ''));
   return a;
 }
 
@@ -985,7 +1008,7 @@ const SAID = {
 /** valun_offer_guarantee deals: 1 to GUARANTEE_MAX_DEALS different deal ids (the client's own check, items first). */
 function dealsOk(v) {
   return Array.isArray(v) && v.length >= 1 && v.length <= GUARANTEE_MAX_DEALS
-    && v.every(d => typeof d === 'string' && ID_SHAPES.deal_id.test(d)) && new Set(v).size === v.length;
+    && v.every(d => typeof d === 'string' && ID_SHAPES.deal_id.exec(d)?.[0] === d) && new Set(v).size === v.length;
 }
 
 /**
@@ -1016,7 +1039,7 @@ export function argumentRefusal(name, k, v, unit = UNIT) {
     const shape = name === 'valun_mandate' && k === 'call_id' ? /^vmc_[0-9a-f]{16}$/
       : k === 'mandate_id' ? /^vm_[0-9a-f]{64}$/ : k === 'category' ? /^[a-z0-9][a-z0-9_-]{0,31}$/
       : Object.hasOwn(ID_SHAPES, id) ? ID_SHAPES[id] : null;
-    fits = typeof v === 'string' && (shape === null || shape.test(v));
+    fits = typeof v === 'string' && (shape === null || shape.exec(v)?.[0] === v);
     const req = Object.hasOwn(REQUIRED_ARGUMENTS, name) && REQUIRED_ARGUMENTS[name].includes(k);
     const words = req ? ({...ARGUMENT_WORDS, ...(Object.hasOwn(ARGUMENT_WORDS_OF, name) ? ARGUMENT_WORDS_OF[name] : {})})[k] : undefined;
     need = k === 'deal_id' ? 'the deal id, vd_ + 16 hex, as valun_inbox lists it' : 'a string' + (words ? ` (${words})` : '');
@@ -1229,14 +1252,18 @@ function jsonString(s) {
 
 /**
  * Untrusted text (written by a counterparty, or by the agent from what it read) as ONE line of JSON, exactly as Python's
- * json.dumps(value, ensure_ascii=True, separators=(',', ':')) writes it. Newlines, control, bidi and all other non-ASCII
+ * quoted() writes it: compact ASCII JSON with binary64 number spelling. Newlines, control, bidi and all other non-ASCII
  * characters are escaped, so it can never add, fake or reorder a line of an approval text.
  */
 export function quoted(value) {
   if (value === null || value === undefined) return 'null';
   if (value === true) return 'true';
   if (value === false) return 'false';
-  if (typeof value === 'number') return repr(value);
+  if (typeof value === 'number') {
+    if (Number.isNaN(value)) return 'NaN';
+    if (!Number.isFinite(value)) return value > 0 ? 'Infinity' : '-Infinity';
+    return repr(value);
+  }
   if (typeof value === 'string') return jsonString(value);
   if (Array.isArray(value)) return '[' + value.map(quoted).join(',') + ']';
   if (typeof value === 'object') return '{' + Object.entries(value).map(([k, v]) => jsonString(k) + ':' + quoted(v)).join(',') + '}';
@@ -1250,7 +1277,7 @@ export function quoted(value) {
 export function shown(value) {
   if (value === null || value === undefined) return 'none';
   if (typeof value === 'boolean') return value ? 'true' : 'false';
-  if (whole(value) || (typeof value === 'string' && PLAIN.test(value))) return String(value);
+  if (whole(value) || (typeof value === 'string' && PLAIN.exec(value)?.[0] === value)) return String(value);
   return quoted(value);
 }
 
@@ -1839,7 +1866,7 @@ export function counterpartyOwnerDecisions(d, meId) {
  * says so.
  */
 export function quoteLine(label, fields) {
-  const out = {};
+  const out = Object.create(null); // Preserve literal __proto__ fields as data.
   let cut = false;
   for (const [k, value] of Object.entries(fields)) {
     let v = value;
@@ -2658,15 +2685,21 @@ export const VERIFY_BUNDLE_TEXT_MAX = 4_000_000;
  * bundle_argument gives the same.
  */
 export function bundleArgument(v) {
-  if (typeof v !== 'string') return v;
+  if (typeof v !== 'string') {
+    if (!portableNumbers(v)) throw new ValunError('bad_arguments', 'bundle contains a number outside the safe integer range; nothing was read');
+    return v;
+  }
   if (v.length > VERIFY_BUNDLE_TEXT_MAX && cpLength(v) > VERIFY_BUNDLE_TEXT_MAX) {
     throw new ValunError('bad_arguments', `bundle is longer than ${VERIFY_BUNDLE_TEXT_MAX} characters; nothing was read`);
   }
+  let value;
   try {
-    return JSON.parse(v);
+    value = JSON.parse(v);
   } catch {
     throw new ValunError('bad_arguments', 'bundle is neither a JSON object nor JSON text; nothing was read');
   }
+  if (!portableNumbers(value)) throw new ValunError('bad_arguments', 'bundle contains a number outside the safe integer range; nothing was read');
+  return value;
 }
 export const PRESENTMENT_DONE_WORDS = Object.freeze({
   valun_counter_publish: 'Published: your Standing Redemption Counter is public, signed with your Valun key. Holders '
@@ -2761,7 +2794,7 @@ const given = (o, k) => Object.hasOwn(o, k) && o[k] !== null && o[k] !== undefin
 export function presentmentArguments(name, args) {
   const signs = PRESENTMENT_SIGNING_TOOLS.includes(name);
   const tail = signs ? '; nothing was signed' : '; nothing was read';
-  const a = args === null || args === undefined ? {} : args;
+  const a = args === null || args === undefined ? {} : jsonArguments(args);
   if (!isDict(a)) throw new ValunError('bad_arguments', 'the arguments are not a JSON object' + tail);
   const params = schemas.PRESENTMENT_TOOLS.find(t => t.name === name).parameters;
   const props = params.properties;
@@ -2797,6 +2830,7 @@ export function presentmentArguments(name, args) {
       }
     }
   }
+  if (!portableNumbers(a)) throw new ValunError('bad_arguments', 'arguments contain a number outside the safe integer range' + tail);
   return a;
 }
 

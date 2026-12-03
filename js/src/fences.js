@@ -11,7 +11,7 @@
 // same blocks as the Python module; their start and end are UTF-16 offsets here (code points in Python). The JavaScript
 // client has no check service or receipts, so it has no copy of Python's LEGACY rule.
 
-import {PyError, typeName} from './py.js';
+import {PyError, or, typeName} from './py.js';
 
 const OPEN = /^( {0,3})(`{3,}|~{3,})([\s\S]*)$/u;
 
@@ -75,7 +75,7 @@ export function blocks(text) {
 
 /** The text with each of its fenced blocks (found: blocks(text)), from its opening fence to the end of its closing fence, replaced by `by`. */
 export function without(text, found = null, by = ' ') {
-  const t = text || '';
+  const t = or(text, '');
   let out = '', last = 0;
   for (const b of (found === null || found === undefined ? blocks(t) : found)) {
     out += t.slice(last, b.start) + by;
