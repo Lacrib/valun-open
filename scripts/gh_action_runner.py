@@ -86,6 +86,8 @@ OUTPUT_NAME_RE = re.compile(r'[A-Za-z][A-Za-z0-9_-]{0,63}')
 _NETWORK_RE = re.compile(r'[a-z0-9][a-z0-9-]{0,39}')
 _MIN_BOND_RE = re.compile(r'0|[1-9][0-9]{0,6}')
 _PR_NUMBER_RE = re.compile(r'[1-9][0-9]{0,9}')
+_GITHUB_AUTHOR_RE = re.compile(r'[A-Za-z0-9](?:[A-Za-z0-9-]{0,37}[A-Za-z0-9])?')
+_CTRL_RE = re.compile(r'[\x00-\x1f\x7f]+')
 _REDACTED = '***'
 
 
@@ -136,6 +138,13 @@ def append_summary(path, markdown, secret_values=()):
 def command_text(text):
     """Text safe inside one workflow command line (::error::...): %, CR and LF escaped as the runner reads them."""
     return str(text).replace('%', '%25').replace('\r', '%0D').replace('\n', '%0A')
+
+
+def _sanitize_line(value):
+    """A single sanitized line: control characters (including NUL, CR, LF) stripped."""
+    if not isinstance(value, str):
+        return ''
+    return _CTRL_RE.sub('', value)
 
 
 def add_masks(values, out):
@@ -946,26 +955,64 @@ def run_payout_watch(env, out, *, client_factory=None, gh_client=None):
 
 
 # ---------- claim-status ----------
+def _issue_from_event(env):
+    """The issue or pull request number from the GitHub event payload, or None."""
+    try:
+        event = read_event(env)
+    except ActionError:
+        return None
+    n = vc.js_safe_int(event.get('number'))
+    if n is not None and n >= 1:
+        return n
+    issue = event.get('issue') if isinstance(event.get('issue'), dict) else {}
+    n = vc.js_safe_int(issue.get('number'))
+    if n is not None and n >= 1:
+        return n
+    pr = event.get('pull_request') if isinstance(event.get('pull_request'), dict) else {}
+    n = vc.js_safe_int(pr.get('number'))
+    if n is not None and n >= 1:
+        return n
+    return None
+
+
 def run_claim_status(env, out, *, gh_client=None):
-    repo = env.get('GITHUB_REPOSITORY') or ''
+    repo = env.get('INPUT_REPO') or env.get('GITHUB_REPOSITORY') or ''
     if not vpr.repo_ok(repo):
-        raise ActionError('bad_input', 'GITHUB_REPOSITORY is not owner/repo')
-    issue_str = env.get('INPUT_ISSUE_NUMBER') or ''
+        raise ActionError('bad_input', 'repo (or GITHUB_REPOSITORY) is not owner/repo')
+    issue_str = env.get('INPUT_ISSUE_NUMBER') or env.get('INPUT_ISSUE') or ''
+    if not issue_str:
+        n = _issue_from_event(env)
+        if n is not None:
+            issue_str = str(n)
     if not _PR_NUMBER_RE.fullmatch(issue_str):
-        raise ActionError('bad_input', 'issue-number is a whole number from 1')
+        raise ActionError('bad_input', 'issue-number is a whole number from 1 (set issue-number, issue, or run on an '
+                                       'issue/pull_request event)')
     issue = int(issue_str)
+    github_author = env.get('INPUT_GITHUB_AUTHOR') or None
+    if github_author is not None and not _GITHUB_AUTHOR_RE.fullmatch(github_author):
+        raise ActionError('bad_input', 'github-author is a GitHub login (letters, digits and -, 1-39 characters)')
     server = _server(env)
     claimant = env.get('INPUT_CLAIMANT') or None
     gh = _gh_client(env, gh_client)
     c = vc.Client(_AnonStore(), server)
     try:
-        result = vgh.inspect_claim_status(c, gh, repo, issue, claimant=claimant)
+        result = vgh.inspect_claim_status(c, gh, repo, issue, claimant=claimant, github_author=github_author)
     except vc.ValunError as e:
         raise ActionError(e.code, str(e), 1) from None
     stage = result.get('stage', '')
+    bill = result.get('bill') if isinstance(result.get('bill'), dict) else {}
+    bill_id = bill.get('bill_id') if isinstance(bill.get('bill_id'), str) else ''
+    payout = result.get('payout_deal') if isinstance(result.get('payout_deal'), dict) else {}
+    deal_id = payout.get('deal_id') if isinstance(payout.get('deal_id'), str) else ''
+    if not deal_id:
+        award = bill.get('award') if isinstance(bill.get('award'), dict) else {}
+        deal_id = award.get('deal_id') if isinstance(award.get('deal_id'), str) else ''
+    next_cmd = result.get('next_command') if isinstance(result.get('next_command'), str) else ''
     secret_values = [env.get('INPUT_GITHUB_TOKEN'), env.get('GITHUB_TOKEN')]
     summary_text = redact(json.dumps(result, sort_keys=True, ensure_ascii=True), secret_values)
     outputs = {'ok': 'true', 'mode': 'claim-status', 'verdict': stage,
+               'stage': _sanitize_line(stage), 'bill-id': _sanitize_line(bill_id),
+               'deal-id': _sanitize_line(deal_id), 'next-command': _sanitize_line(next_cmd),
                'summary-json': summary_text}
     write_outputs(env.get('GITHUB_OUTPUT'), outputs)
     md = f"## Valun Action: claim-status\n\nBounty claim on {vgh.md_code(repo + '#' + str(issue), 120)}: " \

@@ -74,6 +74,18 @@ inputs:
     description: "claim-status: the Valun handle or participant ID of the claimant"
     required: false
     default: ''
+  issue:
+    description: "claim-status: alias for issue-number (inferred from the event when both are empty)"
+    required: false
+    default: ''
+  repo:
+    description: "claim-status: the GitHub repository (owner/repo); defaults to GITHUB_REPOSITORY"
+    required: false
+    default: ''
+  github-author:
+    description: "claim-status: GitHub login to filter comments by"
+    required: false
+    default: ''
 
 outputs:
   ok:
@@ -100,6 +112,18 @@ outputs:
   sarif-path:
     description: "audit-pr: the workspace-relative path of the written SARIF file (empty when sarif-file was not set)"
     value: ${{ steps.valun.outputs.sarif-path }}
+  stage:
+    description: "claim-status: the claim lifecycle stage"
+    value: ${{ steps.valun.outputs.stage }}
+  bill-id:
+    description: "claim-status: the verified bill_id if present"
+    value: ${{ steps.valun.outputs.bill-id }}
+  deal-id:
+    description: "claim-status: payout or award deal_id if present"
+    value: ${{ steps.valun.outputs.deal-id }}
+  next-command:
+    description: "claim-status: suggested next command if present"
+    value: ${{ steps.valun.outputs.next-command }}
 
 runs:
   using: 'composite'
@@ -139,6 +163,9 @@ runs:
         INPUT_SARIF_FILE: ${{ inputs.sarif-file }}
         INPUT_ISSUE_NUMBER: ${{ inputs.issue-number }}
         INPUT_CLAIMANT: ${{ inputs.claimant }}
+        INPUT_ISSUE: ${{ inputs.issue }}
+        INPUT_REPO: ${{ inputs.repo }}
+        INPUT_GITHUB_AUTHOR: ${{ inputs.github-author }}
       run: |
         set -euo pipefail
         if [ -d "${GITHUB_ACTION_PATH}/python/src/valun" ]; then
