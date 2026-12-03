@@ -6,7 +6,7 @@
 //     (booleans, fractions, untrimmed text, YAML or Markdown injection, path traversal) refused with bad_arguments;
 //   - billsList({issue}): a whole number 1..10,000,000 only, sent as issue=N and kept to that number here too;
 //   - claimStatus: the bill checked here (a forged one is listed in invalid_bill_ids), the claim that counts (a pull
-//     request's author's only; on an issue unedited comments by people, and two authors' claims are ambiguous), the payout
+//     request's author's only; on an issue edited claims are unreadable, and two authors' claims are ambiguous), the payout
 //     deal checked here (a forged one never drives the stage), the counter, and the deterministic stage and next command.
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
@@ -373,7 +373,7 @@ test('claimStatus: claims by two different issue commenters are ambiguous_issue_
   assert.equal(r.stage, 'claim_unreadable');
   assert.equal(r.next_command, 'Valun-Claim: YOUR-HANDLE');
   assert.deepEqual([r.claim.ok, r.claim.claim, r.claim.code], [false, null, 'ambiguous_issue_claims']);
-  assert.deepEqual(r.claim.ambiguous_authors, ['mallory-gh', 'alice-gh']);
+  assert.deepEqual(r.claim.ambiguous_authors, ['alice-gh', 'mallory-gh']);
 });
 
 test('claimStatus: with a known claimant, a bystander\'s claim on the issue never counts', async () => {
@@ -393,12 +393,12 @@ test('claimStatus: claimant names a handle resolved through the directory', asyn
   await refusedWith('unknown_participant', () => status(fake, ghReader(), {claimant: 'nobody-here', client: {joined: false}}));
 });
 
-test('claimStatus: edited, bot and description claims on a plain issue are not counted', async () => {
+test('claimStatus: edited issue claims are unreadable; bot and description claims do not count', async () => {
   const fake = new FakeValun({bills: [billView()]});
   const reader = ghReader({body: 'Valun-Claim: opener-handle', comments: [comment('alice-gh', 'Valun-Claim: alice-dev', {edited: true}),
     comment('github-actions[bot]', 'Valun-Claim: botty', {type: 'Bot'})]});
   const r = await status(fake, reader, {client: {joined: false}});
-  assert.deepEqual([r.claim.code, r.claim.claim, r.stage], ['not_found', null, 'bill_open_unclaimed']);
+  assert.deepEqual([r.claim.code, r.claim.claim, r.stage], ['edited', 'alice-dev', 'claim_unreadable']);
 });
 
 test('claimStatus: on a pull request only its author\'s claim counts (a front-running comment is ignored)', async () => {
@@ -424,7 +424,7 @@ test('claimStatus: github_author names whose line counts, on an issue too', asyn
   const r = await status(fake, reader, {githubAuthor: 'Alice-GH', client: {joined: false}});
   assert.deepEqual([r.claim.ok, r.claim.claim, r.claim.github_author], [true, 'alice-dev', 'alice-gh']);
   const none = await status(fake, reader, {githubAuthor: 'carol', client: {joined: false}});
-  assert.deepEqual([none.claim.code, none.claim.github_author, none.stage], ['not_found', 'carol', 'bill_open_unclaimed']);
+  assert.deepEqual([none.claim.code, none.claim.github_author, none.stage], ['not_found', null, 'bill_open_unclaimed']);
 });
 
 test('claimStatus: an open payout deal is payout_offered with the accept-payout command', async () => {
@@ -584,7 +584,7 @@ test('issueCommentClaim and titleNamesIssue: the pure rules', () => {
   assert.equal(issueCommentClaim([a, a2], false).claim, 'alice-two');          // one author (same user id): the newest
   assert.equal(issueCommentClaim([a], true).code, 'too_many_comments');
   assert.equal(issueCommentClaim([a], true).ok, false);
-  assert.equal(issueCommentClaim([comment('x-gh', 'Valun-Claim: Not Valid!')], false).code, 'not_found');
+  assert.equal(issueCommentClaim([comment('x-gh', 'Valun-Claim: Not Valid!')], false).code, 'malformed');
   assert.equal(issueCommentClaim('nope', false).code, 'not_found');
   assert.equal(titleNamesIssue('Bounty octo/repo#42', REPO, 42), true);
   assert.equal(titleNamesIssue('Pay OCTO/Repo#42.', REPO, 42), true);

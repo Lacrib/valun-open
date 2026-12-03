@@ -818,9 +818,10 @@ def build_repo_init_files(repo, payee, *, min_bond_credits=None, counter_handle=
     if not (isinstance(payee, str) and _INIT_PAYEE_RE.fullmatch(payee)):
         _init_refuse('payee is a Valun handle (3-24 lowercase letters, digits, _ or -, starting with a letter) or a '
                      'participant id (vp_ and 12 hex digits)')
-    if min_bond_credits is not None and (isinstance(min_bond_credits, bool) or not isinstance(min_bond_credits, int)
-                                         or not 1 <= min_bond_credits <= INIT_MIN_BOND_MAX):
-        _init_refuse(f'min_bond_credits is a whole number of Credits from 1 to {INIT_MIN_BOND_MAX}')
+    if min_bond_credits is not None:
+        min_bond_credits = vc.js_safe_int(min_bond_credits)
+        if min_bond_credits is None or not 1 <= min_bond_credits <= INIT_MIN_BOND_MAX:
+            _init_refuse(f'min_bond_credits is a whole number of Credits from 1 to {INIT_MIN_BOND_MAX}')
     if counter_handle is not None and not (isinstance(counter_handle, str) and _INIT_HANDLE_RE.fullmatch(counter_handle)):
         _init_refuse('counter_handle is a Valun handle (3-24 lowercase letters, digits, _ or -, starting with a letter)')
     m = _INIT_PIN_RE.fullmatch(client_pin) if isinstance(client_pin, str) else None

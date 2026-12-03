@@ -943,52 +943,47 @@ export function isPullRequestItem(item) {
  */
 export function authorClaimStatus(item, comments, truncated, githubAuthor) {
   const r = authorClaimOf(item, comments, truncated, githubAuthor);
-  if (r.claim === null) return emptyClaim(r.code, githubAuthor);
+  if (r.claim === null) return emptyClaim(r.code);
   const t = truncated === true;
   return {ok: !t && !r.edited, claim: r.claim, github_author: r.github_author, github_user_id: r.github_user_id, edited: r.edited,
     source_url: r.source_url, code: t ? 'too_many_comments' : r.edited ? 'edited' : null, ambiguous_authors: []};
 }
 
 /**
- * The claim on a plain issue (no author named): its comments only, never its description, newest first. A comment counts
- * when GitHub shows it written by a person (a login, not a Bot account), never edited, holding one valid Valun-Claim line.
- * subject {id, handle} known: the newest whose claim is subject.id or subject.handle. Unknown: one distinct author (by
- * numeric user id, else login) -> that author's newest; two or more -> ambiguous_issue_claims with their logins, newest
- * first, so no bystander is guessed. truncated: ok false, code too_many_comments (a found claim is kept).
+ * The claim on a plain issue (the Python presentment.evaluate_item_claim): each person's newest valid claim, from
+ * comments only. Filter those claims by subject when given; never fall back to an older claim by the same login.
+ * Edited claims remain visible with code edited, never ok. Multiple matching logins are ambiguous, sorted by ASCII
+ * lower case. Truncated pages cannot establish an ok claim.
  */
 export function issueCommentClaim(comments, truncated, subject = null) {
   const rows = (Array.isArray(comments) ? comments : []).filter(isObject);
-  const found = [];
+  const logins = [], seen = new Set();
   for (let i = rows.length - 1; i >= 0; i--) {
-    const c = rows[i];
-    const user = d(get(c, 'user'));
+    const user = d(get(rows[i], 'user'));
     const login = get(user, 'login');
-    if (!loginOk(login) || get(user, 'type') === 'Bot' || editedAfter('comment', c)) continue;
-    const body = get(c, 'body');
-    const p = parseClaimMarker(typeof body === 'string' ? body : null);
-    if (!p.ok) continue;
-    const uid = githubUserId(c);
-    found.push({c, login, uid, claim: p.claim, key: uid !== null ? `id:${uid}` : `login:${asciiLower(login)}`});
+    if (!loginOk(login) || get(user, 'type') === 'Bot' || seen.has(asciiLower(login))) continue;
+    seen.add(asciiLower(login));
+    logins.push(login);
   }
-  const sid = isObject(subject) && typeof subject.id === 'string' ? subject.id : null;
-  const sh = isObject(subject) && typeof subject.handle === 'string' ? subject.handle : null;
-  let pick = null;
-  if (sid !== null || sh !== null) {
-    pick = found.find(f => f.claim === sid || f.claim === sh) ?? null;
-  } else {
-    const authors = [];
-    for (const f of found) if (!authors.some(a => a.key === f.key)) authors.push(f);
-    if (authors.length >= 2) {
-      const out = emptyClaim('ambiguous_issue_claims');
-      out.ambiguous_authors = authors.map(a => a.login);
-      return out;
-    }
-    pick = authors[0] ?? null;
+  const names = [get(d(subject), 'id'), get(d(subject), 'handle')].filter(v => typeof v === 'string' && v);
+  const found = [], codes = new Set();
+  for (const login of logins) {
+    const r = authorClaimOf({}, rows, truncated, login);
+    if (r.claim === null) codes.add(r.code);
+    else if (!names.length || names.includes(r.claim)) found.push(r);
   }
-  const t = truncated === true;
-  if (pick === null) return emptyClaim(t ? 'too_many_comments' : 'not_found');
-  return {ok: !t, claim: pick.claim, github_author: pick.login, github_user_id: pick.uid, edited: false,
-    source_url: itemUrl(get(pick.c, 'html_url')), code: t ? 'too_many_comments' : null, ambiguous_authors: []};
+  if (found.length > 1) {
+    const out = emptyClaim('ambiguous_issue_claims');
+    out.ambiguous_authors = found.map(r => r.github_author).sort((a, b) => {
+      a = asciiLower(a); b = asciiLower(b);
+      return a < b ? -1 : a > b ? 1 : 0;
+    });
+    return out;
+  }
+  if (found.length) return authorClaimStatus({}, rows, truncated, found[0].github_author);
+  if (names.length) codes.clear();
+  return emptyClaim(truncated === true ? 'too_many_comments' : codes.has('ambiguous') ? 'ambiguous'
+    : codes.has('malformed') ? 'malformed' : 'not_found');
 }
 
 /**
@@ -997,7 +992,10 @@ export function issueCommentClaim(comments, truncated, subject = null) {
  */
 export function claimOfItem(item, comments, truncated, {githubAuthor = null, subject = null} = {}) {
   if (githubAuthor !== null && githubAuthor !== undefined) return authorClaimStatus(item, comments, truncated, githubAuthor);
-  if (isPullRequestItem(item)) return authorClaimStatus(item, comments, truncated, item.user.login);
+  if (own(item, 'pull_request')) {
+    const login = get(d(get(item, 'user')), 'login');
+    return loginOk(login) ? authorClaimStatus(item, comments, truncated, login) : emptyClaim('not_found');
+  }
   return issueCommentClaim(comments, truncated, subject);
 }
 
