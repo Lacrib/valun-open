@@ -29,6 +29,7 @@ pins them).
                              the diff is given. parse_pr_ref reads OWNER/REPO#N or https://github.com/OWNER/REPO/pull/N
                              strictly; GitHubClient.get_pull_request_diff reads the diff as every request is sent."""
 import http.client
+import ipaddress
 import json
 import os
 import re
@@ -71,6 +72,15 @@ PR_AUDIT_PROTOCOL = 'valun-gh-pr-audit/1'
 PR_AUDIT_VERDICTS = ('clean', 'flagged')
 PR_NUMBER_MAX = 10_000_000             # the largest pull request number parse_pr_ref reads
 PR_DIFF_MAX = vharness.PATCH_MAX_BYTES  # bytes of a pull request's diff read at most (262,144: what a patch audit reads)
+HUNT_PROTOCOL = 'valun-gh-hunt/1'
+HUNT_ANSWER_MAX = 2 * 1024 * 1024
+HUNT_SERVER = 'https://valun.tech'
+HUNT_CLAIM_TRAILER = 'Valun-Claim: YOUR-HANDLE'
+_HUNT_JOIN_ARGS = ' join --sandbox --handle YOUR-HANDLE --operator "YOUR NAME" --approvals none'
+_HUNT_ANSI_RES = tuple(re.compile(pattern, re.DOTALL) for pattern in (
+    r'(?:\x1b\]|\x9d).*?(?:\x07|\x1b\\|\x9c|$)',
+    r'(?:\x1b[P^_X]|[\x90\x98\x9e\x9f]).*?(?:\x1b\\|\x9c|$)',
+    r'(?:\x1b\[|\x9b)[0-?]*[ -/]*[@-~]', r'\x1b[ -/]*[@-~]'))
 _PR_REF_RE = re.compile(rf'(?P<repo>{vpr.REPO_RE.pattern})#(?P<n>[1-9][0-9]{{0,7}})')
 _PR_URL_REF_RE = re.compile(rf'https://github\.com/(?P<repo>{vpr.REPO_RE.pattern})/pull/(?P<n>[1-9][0-9]{{0,7}})')
 
@@ -423,7 +433,8 @@ def _repo_path(repo, number, tail=''):
 class GitHubClient:
     """The GitHub REST API at https://api.github.com and nowhere else. No redirect is followed: a moved or renamed
     repository is GitHubError('redirected'), so the token is never sent to another place. opener: a urllib opener
-    (tests); by default github_opener(), which follows no redirect and races IPv6 and IPv4 (Happy Eyeballs)."""
+    (tests); by default github_opener(), which follows no redirect and races IPv6 and IPv4 (Happy Eyeballs).
+    get_open_bounties separately reads a validated Valun server through the same opener, with no token."""
 
     def __init__(self, token=None, env=None, opener=None, timeout=30):
         self._token = resolve_token(token, env)
@@ -487,6 +498,41 @@ class GitHubClient:
         except ValueError:
             raise GitHubError('bad_response', 'GitHub answered with something that is not JSON') from None
 
+    def get_open_bounties(self, server=HUNT_SERVER, repo=None, include_operator=True):
+        """Read the public Valun bill list through this client's bounded, redirect-rejecting opener, without a token."""
+        server = _hunt_server(server)
+        _hunt_filters(repo, 0, 10, include_operator, None)
+        query = 'state=open&include_operator=' + ('1' if include_operator else '0')
+        if repo is not None:
+            query += '&repo=' + urllib.parse.quote(repo, safe='')
+        url = server + '/pilot/v1/bills?' + query
+        req = urllib.request.Request(url, method='GET', headers={'Accept': 'application/json', 'User-Agent': 'valun-gh-hunt/1'})
+        try:
+            with self._opener.open(req, timeout=self.timeout) as response:
+                status = getattr(response, 'status', 200)
+                if response.geturl() != url or (isinstance(status, int) and 300 <= status < 400):
+                    raise GitHubError('redirected', 'the bounty list redirected; it was not followed')
+                if isinstance(status, int) and not 200 <= status < 300:
+                    raise GitHubError('http_error', f'the bounty server answered {status}', status)
+                raw = response.read(HUNT_ANSWER_MAX + 1)
+        except urllib.error.HTTPError as error:
+            status = error.code
+            error.close()
+            code = 'redirected' if 300 <= status < 400 else 'http_error'
+            raise GitHubError(code, f'the bounty server answered {status}', status) from None
+        except (urllib.error.URLError, OSError, http.client.HTTPException) as error:
+            raise GitHubError('network_error', f'the bounty server could not be reached ({type(error).__name__})') from None
+        if len(raw) > HUNT_ANSWER_MAX:
+            raise GitHubError('response_too_large', f'the bounty list is more than {HUNT_ANSWER_MAX} bytes; the rest was not read')
+
+        def reject_constant(_value):
+            raise ValueError('non-JSON numeric constant')
+
+        try:
+            return json.loads(raw.decode('utf-8'), parse_constant=reject_constant)
+        except (ValueError, UnicodeError, RecursionError):
+            raise GitHubError('bad_response', 'the bounty server answered with something that is not JSON') from None
+
     def get_pull_request(self, repo, number):
         """GET /repos/{owner}/{repo}/pulls/{number}."""
         return self.request('GET', _repo_path(repo, number, 'pulls/'))
@@ -545,6 +591,118 @@ def get_issue(repo, number, token=None):
 
 def post_issue_comment(repo, number, body, token=None):
     return GitHubClient(token).post_issue_comment(repo, number, body)
+
+
+# ---------- zero-configuration bounty discovery ----------
+def _hunt_text(value):
+    """Remove terminal escape sequences and C0/C1 controls from untrusted output; preserve absent metadata as null."""
+    if not isinstance(value, str):
+        return None
+    for pattern in _HUNT_ANSI_RES:
+        value = pattern.sub('', value)
+    return ''.join(ch for ch in value if ord(ch) >= 32 and not 127 <= ord(ch) <= 159)
+
+
+def _hunt_server(server):
+    if (not isinstance(server, str) or not server or len(server) > 2048
+            or any(ch.isspace() or ord(ch) < 32 or 127 <= ord(ch) <= 159 for ch in server)
+            or any(ch in server for ch in ('\\', '?', '#'))):
+        raise GitHubError('bad_arguments', 'server is an HTTP(S) URL without credentials, query or fragment')
+    try:
+        parts = urllib.parse.urlsplit(server)
+        if (parts.scheme not in ('http', 'https') or not parts.hostname or '@' in parts.netloc
+                or not parts.netloc.isascii()):
+            raise ValueError('not a server URL')
+        if parts.netloc.startswith('[') and not re.fullmatch(r'\[[^\]]+\](?::[0-9]*)?', parts.netloc):
+            raise ValueError('not an IPv6 authority')
+        hostname, port = parts.hostname.lower(), parts.port
+        if any(ch in hostname for ch in '<>^|%'):
+            raise ValueError('not a hostname')
+        if parts.netloc.startswith('['):
+            hostname = ipaddress.IPv6Address(hostname).compressed
+        authority = '[' + hostname + ']' if ':' in hostname else hostname
+        if port is not None and not (parts.scheme == 'http' and port == 80 or parts.scheme == 'https' and port == 443):
+            authority += ':' + str(port)
+        # Resolve dot segments as URL does, including percent-encoded dots; retain a server path prefix.
+        path = []
+        for segment in parts.path.split('/')[1:]:
+            dots = re.sub('%2e', '.', segment, flags=re.IGNORECASE)
+            if dots == '..':
+                if path:
+                    path.pop()
+            elif dots != '.':
+                path.append(segment)
+        clean_path = urllib.parse.quote('/' + '/'.join(path), safe="/:@!$&'()*+,;=-._~%")
+        return parts.scheme + '://' + authority + clean_path.rstrip('/')
+    except (ValueError, UnicodeError):
+        raise GitHubError('bad_arguments', 'server is an HTTP(S) URL without credentials, query or fragment') from None
+
+
+def _hunt_filters(repo, min_credits, limit, include_operator, expected_network):
+    if repo is not None and not vpr.repo_ok(repo):
+        raise GitHubError('bad_arguments', 'repo is owner/repo')
+    count = vc.js_safe_int(limit)
+    if count is None or not 1 <= count <= 50:
+        raise GitHubError('bad_arguments', 'limit is a whole number from 1 to 50')
+    if not isinstance(include_operator, bool):
+        raise GitHubError('bad_arguments', 'include_operator must be true or false')
+    if expected_network is not None and (not isinstance(expected_network, str) or expected_network not in vc.NETWORKS):
+        raise GitHubError('bad_arguments', 'expected_network must name a known Valun network')
+    try:
+        if isinstance(min_credits, (str, float)) and str(min_credits).startswith('-'):
+            raise vpr.CreditsError('negative', 'min_credits is nonnegative')
+        amount = vpr.parse_credits(min_credits)
+    except vpr.CreditsError as error:
+        if error.code != 'zero':
+            raise GitHubError('bad_arguments', f'min_credits: {error}') from None
+        amount = 0
+    return amount, count
+
+
+def hunt_open_bounties(server=HUNT_SERVER, repo=None, min_credits=0, limit=10, include_operator=True,
+                      expected_network=None, github_client=None):
+    """Discover open GitBills with no profile or token. Verify every signed body offline before ranking it.
+
+    total_verified counts verified open bills before local filters and the limit; invalid_skipped counts failed
+    signature/schema checks. State and issuer labels remain the server's claims. No expiry clock is consulted.
+    """
+    server = _hunt_server(server)
+    minimum, count = _hunt_filters(repo, min_credits, limit, include_operator, expected_network)
+    client = github_client if github_client is not None else GitHubClient(env={})
+    response = client.get_open_bounties(server, repo=repo, include_operator=include_operator)
+    rows = response if isinstance(response, list) else _d(response).get('bills')
+    if not isinstance(rows, list):
+        raise GitHubError('bad_response', 'the bounty server did not return a bills list')
+    said_network = _d(response).get('network')
+    network = expected_network or (said_network if isinstance(said_network, str) and said_network in vc.NETWORKS else None)
+    ranked, total_verified, invalid_skipped = [], 0, 0
+    for view in rows:
+        if not vpr.verify_bill(view, None, network)['ok']:
+            invalid_skipped += 1
+            continue
+        if view.get('state') != 'open':
+            continue
+        total_verified += 1
+        body, _signature = vpr.bill_body_of(view)
+        if (repo is not None and body['repo'].lower() != repo.lower()
+                or not include_operator and view.get('who_runs') in ('operator', 'team')
+                or body['amount'] < minimum):
+            continue
+        item = {key: _hunt_text(body[key]) for key in ('bill_id', 'repo', 'title', 'deliverable', 'redeemable_summary',
+                                                     'verify_hint', 'expires_at')}
+        item.update(issue_number=vc.js_safe_int(body['issue_number']), amount=vc.js_safe_int(body['amount']),
+                    credits_display=vpr.format_credits(body['amount']), issuer_id=body['issuer']['id'],
+                    issuer_handle=_hunt_text(view.get('issuer_handle')), who_runs=_hunt_text(view.get('who_runs')),
+                    github_url=f"https://github.com/{body['repo']}/issues/{vc.js_safe_int(body['issue_number'])}",
+                    bill_url=f"{server}/bill/{body['bill_id']}", claim_trailer=HUNT_CLAIM_TRAILER,
+                    audit_pr_command=f"npx --yes @fitzdoud/valun gh audit-pr {body['repo']}#PR_NUMBER")
+        ranked.append((item, vpr._iso_ms(body['created_at'])))
+    ranked.sort(key=lambda pair: (-pair[0]['amount'], -pair[1], pair[0]['bill_id']))
+    return {'protocol': HUNT_PROTOCOL, 'server': server, 'network': network, 'include_operator': include_operator,
+            'repo': repo, 'min_amount': minimum, 'total_verified': total_verified, 'invalid_skipped': invalid_skipped,
+            'items': [item for item, _created in ranked[:count]],
+            'quickstart': {'join_npx': 'npx --yes @fitzdoud/valun' + _HUNT_JOIN_ARGS,
+                          'join_uvx': 'uvx valun' + _HUNT_JOIN_ARGS, 'claim_trailer': HUNT_CLAIM_TRAILER}}
 
 
 # ---------- the cold pull-request gate ----------

@@ -6,13 +6,15 @@ import {randomUUID} from 'node:crypto';
 import {pathToFileURL} from 'node:url';
 import {Client, PAYOUT_PAID_STATES} from './client.js';
 import {FileStore} from './file-store.js';
-import {buildRepoInitFiles} from './gh.js';
+import {buildRepoInitFiles, huntOpenBounties} from './gh.js';
 import {BILL_ID_RE, billBodyOf, formatCredits, repoOk, verifyBill, verifyBillAward} from './presentment.js';
 
 const PACKAGE_VERSION = JSON.parse(fs.readFileSync(new URL('../package.json', import.meta.url), 'utf8')).version;
 const USAGE = `Usage: valun <command> [options]  (also available as gitbills)
 
 Public / offline commands (no local profile required):
+  hunt [--repo OWNER/REPO] [--min-credits N] [--limit N] [--exclude-operator] [--server URL] [--json]
+  gh hunt [options]  (same public bounty radar as hunt)
   gh init --repo OWNER/REPO --payee H [--counter-handle H] [--min-bond N] [--force] [--dir DIR] [--json]
   bills [--repo OWNER/REPO] [--state STATE] [--issue N] [--include-operator] [--server URL] [--json]
   bill verify <vb_...> [--server URL] [--json]
@@ -139,8 +141,8 @@ export async function runCli(argv, {client, out = console.log, err = console.err
   let errorExitCode;
   try {
     const args = [...argv], positional = [], opts = {};
-    const flags = new Set(['--wait', '--json', '--allow-late', '--force', '--include-operator', '--version', '-V', '--help', '-h']);
-    const values = new Set(['--timeout', '--output', '-o', '--service', '--description', '--description-file', '--origin-deal', '--issuer', '--credits', '--repo', '--payee', '--counter-handle', '--min-bond', '--dir', '--state', '--issue', '--server', '--claimant', '--github-author']);
+    const flags = new Set(['--wait', '--json', '--allow-late', '--force', '--include-operator', '--exclude-operator', '--version', '-V', '--help', '-h']);
+    const values = new Set(['--timeout', '--output', '-o', '--service', '--description', '--description-file', '--origin-deal', '--issuer', '--credits', '--repo', '--payee', '--counter-handle', '--min-bond', '--min-credits', '--limit', '--dir', '--state', '--issue', '--server', '--claimant', '--github-author']);
     while (args.length) {
       const a = args.shift();
       if (flags.has(a)) opts[a] = true;
@@ -152,6 +154,36 @@ export async function runCli(argv, {client, out = console.log, err = console.err
     if (opts['--help'] || opts['-h'] || !argv.length) { out(USAGE); return 0; }
     const getClient = () => (client ??= profileClient());
     const get = route => publicGet(opts['--server'] || process.env.VALUN_SERVER || 'https://valun.tech', route, fetchImpl);
+    if ((positional[0] === 'hunt' && positional.length === 1)
+        || (positional[0] === 'gh' && positional[1] === 'hunt' && positional.length === 2)) {
+      errorExitCode = 2;
+      const allowed = new Set(['--repo', '--min-credits', '--limit', '--exclude-operator', '--server', '--json']);
+      for (const key of Object.keys(opts)) if (!allowed.has(key)) throw new Error(`unknown hunt option ${key}`);
+      if (opts['--limit'] !== undefined && !/^[1-9][0-9]*$/.test(opts['--limit'])) throw new Error('--limit must be an integer between 1 and 50');
+      let result;
+      try {
+        result = await huntOpenBounties({server: opts['--server'] ?? process.env.VALUN_SERVER ?? 'https://valun.tech',
+          repo: opts['--repo'] ?? null, minCredits: opts['--min-credits'] ?? 0,
+          limit: opts['--limit'] === undefined ? 10 : Number(opts['--limit']),
+          includeOperator: !opts['--exclude-operator'], fetchImpl});
+      } catch (e) {
+        errorExitCode = e?.code === 'bad_arguments' ? 2 : 1;
+        throw e;
+      }
+      if (opts['--json']) out(JSON.stringify(result));
+      else {
+        if (!result.items.length) out('No open verified GitBills matched.');
+        for (const [i, item] of result.items.entries()) {
+          out(`[${i + 1}] ${item.credits_display} \u00b7 ${item.repo}#${item.issue_number} (${item.bill_id}) \u2014 ${item.title}`);
+          out(`Issue: ${item.github_url}`);
+          out(`Deliverable: ${item.deliverable}`);
+        }
+        out(`1. Join once: ${result.quickstart.join_npx}`);
+        out(`2. Open a PR with ${result.quickstart.claim_trailer}`);
+        out('3. Collect payout: valun gh accept-payout DEAL_ID --wait');
+      }
+      return 0;
+    }
     if (positional[0] === 'gh' && positional[1] === 'init' && positional.length === 2) {
       errorExitCode = 2;
       const payee = opts['--payee'] ?? client?.handle ?? client?.participantId;

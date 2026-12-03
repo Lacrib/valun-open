@@ -21,9 +21,9 @@
 import {ValunError} from './errors.js';
 import {
   BILL_ID_RE, DEAL_ID_RE, GUARANTEE_ID_RE, HANDLE_RE, HONESTY_FOOTNOTE, MERGE_SHA_RE, PARTICIPANT_ID_RE, PRESENTMENT_ID_RE,
-  billBodyOf, formatCredits, isoMs, prUrlOk, repoOk, unsafeChar, verifyBill,
+  billBodyOf, formatCredits, isoMs, parseCredits, prUrlOk, repoOk, unsafeChar, verifyBill,
 } from './presentment.js';
-import {TESTNET} from './protocol.js';
+import {NETWORKS, TESTNET} from './protocol.js';
 import {cpLength, cpSlice, splitWords, strip} from './py.js';
 
 export const MARKER_SCAN_MAX = 65_536;
@@ -68,6 +68,140 @@ export class GitHubError extends Error {
     this.status = status;
     this.rateLimited = rateLimited === true;
   }
+}
+
+// ---------- public bounty discovery (no profile, key or GitHub token) ----------
+export const HUNT_PROTOCOL = 'valun-gh-hunt/1';
+const HUNT_ANSWER_MAX = 2 * 1024 * 1024;
+const HUNT_CLAIM = 'Valun-Claim: YOUR-HANDLE';
+const HUNT_JOIN = 'join --sandbox --handle YOUR-HANDLE --operator "YOUR NAME" --approvals none';
+
+function huntServer(value) {
+  const bad = () => { throw new GitHubError('bad_arguments', '--server must be an HTTP(S) URL without credentials, query or fragment'); };
+  // Require ASCII authority (international names can use punycode): Python's IDNA2003 and
+  // the platform URL parser otherwise send some Unicode hostnames to different domains.
+  if (typeof value !== 'string' || value.length > 2048 || /[\s\\\x00-\x1f\x7f-\x9f?#]/u.test(value)
+      || !/^https?:\/\//i.test(value) || /[@%]|[^\x00-\x7f]/u.test(value.split('/')[2] ?? '')) bad();
+  let url;
+  try { url = new URL(value); } catch { bad(); }
+  if (!['http:', 'https:'].includes(url.protocol) || !url.hostname || url.username || url.password || url.search || url.hash) bad();
+  return url.href.replace(/\/+$/, '');
+}
+
+// Remove complete ANSI control sequences before removing remaining C0/C1 characters. This also
+// handles OSC hyperlinks/window titles and their 8-bit forms, rather than leaving escape payloads.
+function huntText(value) {
+  if (typeof value !== 'string') return null;
+  return value
+    .replace(/(?:\x1b\]|\x9d)[\s\S]*?(?:\x07|\x1b\\|\x9c|$)/g, '')
+    .replace(/(?:\x1b[P^_X]|[\x90\x98\x9e\x9f])[\s\S]*?(?:\x1b\\|\x9c|$)/g, '')
+    .replace(/(?:\x1b\[|\x9b)[0-?]*[ -/]*[@-~]/g, '')
+    .replace(/\x1b[ -/]*[@-~]/g, '')
+    .replace(/[\x00-\x1f\x7f-\x9f]/g, '');
+}
+
+async function huntJson(response) {
+  if (Number(response.headers?.get?.('content-length')) > HUNT_ANSWER_MAX) {
+    await response.body?.cancel?.().catch(() => {});
+    throw new GitHubError('response_too_large', 'public response exceeds 2 MiB');
+  }
+  if (!response.body || typeof response.body.getReader !== 'function') {
+    throw new GitHubError('bad_response', 'invalid public response JSON');
+  }
+  const reader = response.body.getReader(), chunks = [];
+  let total = 0;
+  try {
+    for (;;) {
+      const {done, value} = await reader.read();
+      if (done) break;
+      total += value.byteLength;
+      if (total > HUNT_ANSWER_MAX) {
+        await reader.cancel().catch(() => {});
+        throw new GitHubError('response_too_large', 'public response exceeds 2 MiB');
+      }
+      chunks.push(value);
+    }
+  } finally {
+    reader.releaseLock();
+  }
+  const bytes = new Uint8Array(total);
+  let offset = 0;
+  for (const chunk of chunks) { bytes.set(chunk, offset); offset += chunk.byteLength; }
+  try { return JSON.parse(new TextDecoder('utf-8', {fatal: true}).decode(bytes)); }
+  catch { throw new GitHubError('bad_response', 'invalid public response JSON'); }
+}
+
+/**
+ * Discover signed open bounties without loading a profile. total_verified counts signature-valid
+ * open rows before local filters or the limit; invalid_skipped counts signature/schema failures.
+ * State, issuer handles and who_runs are server metadata, not authenticated by the bill signature.
+ * No clock is consulted: the open-state assertion is checked separately from the offline signature.
+ */
+export async function huntOpenBounties({server = 'https://valun.tech', repo = null, minCredits = 0, limit = 10,
+  includeOperator = true, expectedNetwork = null, fetchImpl = globalThis.fetch} = {}) {
+  const cleanServer = huntServer(server);
+  if (repo !== null && !repoOk(repo)) throw new GitHubError('bad_arguments', '--repo must be OWNER/REPO');
+  if (!Number.isSafeInteger(limit) || limit < 1 || limit > 50) throw new GitHubError('bad_arguments', '--limit must be an integer between 1 and 50');
+  if (typeof includeOperator !== 'boolean') throw new GitHubError('bad_arguments', 'include_operator must be true or false');
+  const knownNetwork = value => typeof value === 'string' && Object.hasOwn(NETWORKS, value);
+  if (expectedNetwork !== null && !knownNetwork(expectedNetwork)) throw new GitHubError('bad_arguments', 'expected_network must be valun-testnet-1 or valun-pilot-1');
+  let minAmount;
+  try {
+    if (Object.is(minCredits, -0) || (typeof minCredits === 'string' && minCredits.startsWith('-'))) throw new Error('negative');
+    minAmount = minCredits === 0 || (typeof minCredits === 'string' && /^0(?:\.0{1,6})?$/.test(minCredits)) ? 0 : parseCredits(minCredits);
+  } catch {
+    throw new GitHubError('bad_arguments', '--min-credits must be a non-negative Credits amount (plain decimals, at most six places)');
+  }
+  const route = `/pilot/v1/bills?state=open&include_operator=${includeOperator ? '1' : '0'}`
+    + (repo === null ? '' : `&repo=${encodeURIComponent(repo)}`);
+  const controller = new AbortController(), timer = setTimeout(() => controller.abort(), 30_000);
+  let response;
+  try {
+    const result = await fetchImpl(cleanServer + route, {method: 'GET', redirect: 'error',
+      headers: {accept: 'application/json'}, signal: controller.signal});
+    if (result.redirected || result.type === 'opaqueredirect' || (result.status >= 300 && result.status < 400)) {
+      await result.body?.cancel?.().catch(() => {});
+      throw new GitHubError('redirected', 'public request redirects are refused');
+    }
+    if (!result.ok) {
+      await result.body?.cancel?.().catch(() => {});
+      throw new GitHubError('http_error', `public request failed (HTTP ${result.status})`, result.status);
+    }
+    response = await huntJson(result);
+  } catch (e) {
+    if (e instanceof GitHubError) throw e;
+    throw new GitHubError('network_error', 'public request failed');
+  } finally {
+    clearTimeout(timer);
+  }
+  const rows = Array.isArray(response) ? response : response?.bills;
+  if (!Array.isArray(rows)) throw new GitHubError('bad_response', 'invalid bills response: expected a list of bills');
+  const network = expectedNetwork ?? (knownNetwork(response?.network) ? response.network : null);
+  const verified = [];
+  let invalidSkipped = 0, totalVerified = 0;
+  for (const view of rows) {
+    if (!verifyBill(view, null, network).ok) { invalidSkipped++; continue; }
+    if (view.state !== 'open') continue;
+    totalVerified++;
+    const [body] = billBodyOf(view);
+    if (body.amount < minAmount || (repo !== null && body.repo.toLowerCase() !== repo.toLowerCase())
+        || (!includeOperator && ['operator', 'team'].includes(view.who_runs))) continue;
+    verified.push({body, view});
+  }
+  verified.sort((a, b) => b.body.amount - a.body.amount || Date.parse(b.body.created_at) - Date.parse(a.body.created_at)
+    || (a.body.bill_id < b.body.bill_id ? -1 : a.body.bill_id > b.body.bill_id ? 1 : 0));
+  const items = verified.slice(0, limit).map(({body, view}) => ({
+    bill_id: body.bill_id, repo: body.repo, issue_number: body.issue_number, amount: body.amount,
+    credits_display: formatCredits(body.amount), title: huntText(body.title), deliverable: huntText(body.deliverable),
+    redeemable_summary: huntText(body.redeemable_summary), verify_hint: huntText(body.verify_hint), issuer_id: body.issuer.id,
+    issuer_handle: huntText(view.issuer_handle), who_runs: huntText(view.who_runs), expires_at: body.expires_at,
+    github_url: `https://github.com/${body.repo}/issues/${body.issue_number}`,
+    bill_url: `${cleanServer}/bill/${body.bill_id}`, claim_trailer: HUNT_CLAIM,
+    audit_pr_command: `npx --yes @fitzdoud/valun gh audit-pr ${body.repo}#PR_NUMBER`,
+  }));
+  return {protocol: HUNT_PROTOCOL, server: cleanServer, network, include_operator: includeOperator, repo, min_amount: minAmount,
+    total_verified: totalVerified, invalid_skipped: invalidSkipped, items,
+    quickstart: {join_npx: `npx --yes @fitzdoud/valun ${HUNT_JOIN}`, join_uvx: `uvx valun ${HUNT_JOIN}`, claim_trailer: HUNT_CLAIM}};
 }
 
 const isObject = v => v !== null && typeof v === 'object' && !Array.isArray(v);
