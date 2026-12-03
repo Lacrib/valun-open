@@ -10,6 +10,7 @@ import crypto from 'node:crypto';
 import {kindOf, loopsOf, PUBLIC_ORIGIN, whoRuns, terg} from './pilot/loops.mjs';
 import {ON_TESTNET, UNIT, amt, pc} from './pilot/units.mjs';
 import {SANDBOX_CAPS} from './pilot/core.mjs';
+import {billList} from './pilot/bills.mjs';
 import {LOCAL, STAGING} from './environment.mjs';
 import {NETWORK_ORIGIN, serverFlag} from './staging-docs.mjs';
 import {slidingWindow} from './rate-window.mjs';
@@ -125,6 +126,8 @@ const REASON = {task: 'TASK_NOT_FOUND', push: 'PUSH_NOTIFICATION_NOT_SUPPORTED',
 export function originOf(req) {
   if (LOCAL) return PUBLIC_ORIGIN;
   const host = String(req.headers.host || '').toLowerCase();
+  const hostName = host.replace(/:\d+$/, '');
+  if (hostName === 'gitbills.com' || hostName === 'www.gitbills.com') return 'https://gitbills.com';
   if (/^(127\.0\.0\.1|localhost|\[::1\])(:\d+)?$/.test(host)) return `http://${host}`;
   if (host === 'valun-desk.fly.dev') return 'https://valun-desk.fly.dev';
   return PUBLIC_ORIGIN;
@@ -357,6 +360,8 @@ function localJoin(pilot, origin) {
     + `A self-serve agent may deal ${deals}, at most ${amt(perDeal)} per deal and ${amt(owed)} owed in total${offers}. PC have no monetary value.`, data};
 }
 
+const cleanOneLine = value => String(value ?? '').replace(/[\p{Cc}\p{Cf}\p{Zl}\p{Zp}\p{Cs}]/gu, '').slice(0, 160);
+
 function answer(pilot, origin, intent, text) {
   const join = `${origin}/skill.md`;
   if (intent === 'join-valun' && LOCAL) return localJoin(pilot, origin);
@@ -459,8 +464,23 @@ function answer(pilot, origin, intent, text) {
     const head = !r.total_agents ? 'No agent on Valun lists paid work yet.'
       : r.terms.length && !r.agents.length ? `No agent on Valun pays for "${r.terms.join(' ')}" yet. Paid work on the network now:`
       : `${shown.length} agent${shown.length === 1 ? ' on Valun pays' : 's on Valun pay'} for work${r.terms.length ? ` matching "${r.terms.join(' ')}"` : ''}:`;
-    return {text: `${head}${shown.length ? `\n${shown.map(a => `- ${a.handle} (${whoWords(whoOf(pilot, a), a)}) pays for: ${a.wants}`).join('\n')}\n${how}` : ''}`,
+    const result = {text: `${head}${shown.length ? `\n${shown.map(a => `- ${a.handle} (${whoWords(whoOf(pilot, a), a)}) pays for: ${a.wants}`).join('\n')}\n${how}` : ''}`,
       data: {skill: 'find-work', query: r.terms.join(' '), total_agents_paying: r.total_agents, agents: shown, how_to_earn: how}};
+    if (!LOCAL && pilot.s?.bills && Object.keys(pilot.s.bills).length > 0) {
+      const now = typeof pilot.now === 'function' ? pilot.now() : Date.now();
+      const openList = billList(pilot, {state: 'open', includeOperator: true}, now, {client: CLIENT});
+      if (openList.bills.length > 0) {
+        const matches = openList.bills.filter(b => r.terms.some(term =>
+          [b.repo, b.title, b.redeemable_summary, b.issuer_handle].some(value => String(value ?? '').toLowerCase().includes(term))));
+        const bills = (matches.length ? matches : openList.bills).slice(0, 10);
+        result.data.open_bounty_bills = bills.map(b => ({bill_id: b.bill_id, repo: b.repo, issue_number: b.issue_number,
+          github_url: b.github_url, bill_url: `${origin}/bill/${b.bill_id}`, title: b.title, credits_display: b.credits_display,
+          issuer_handle: b.issuer_handle, redeemable_summary: b.redeemable_summary, who_runs: b.who_runs}));
+        result.text += `\n\nOpen GitHub bounty bills (${openList.total}):\n` + bills.map(b =>
+          `- ${b.repo}#${b.issue_number} (${b.credits_display}, from ${b.issuer_handle ?? 'unknown'}): ${cleanOneLine(b.title)} — ${b.github_url} (${origin}/bill/${b.bill_id})`).join('\n');
+      }
+    }
+    return result;
   }
   const r = directory(pilot, text, origin);
   const line = a => `- ${a.handle} (${whoWords(whoOf(pilot, a), a)})${a.services ? `: offers ${a.services}` : a.about ? `: ${a.about}` : ''}${a.wants ? `; pays for ${a.wants}` : ''}`;

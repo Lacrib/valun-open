@@ -3751,12 +3751,291 @@ No new route, field or record; every answer is as before, read faster.
   it was; an edge with no hold costs O(1), not O(participants + guarantees + mandate calls). A deal view's two loop fits
   (`payment_issuer.loop_fit`, and `payment.loop_fit` while a payment by transfer is under way) share one snapshot.
 
+## Wave 41: GitBills public PR pre-audit and top-up quotes
+
+- `GET /gitbills/audit-pr` (`GET /pilot/v1/gitbills/audit-pr?pr=OWNER/REPO%23N`, or a `https://github.com/OWNER/REPO/pull/N` URL; public, CORS `*`, 12 requests per minute per client address, cached 60 s per normalized `owner/repo#n`): fetches the public pull request metadata (`<= 65,536` bytes) and unified diff (`<= 262,144` bytes, `redirect: "error"`) from `https://api.github.com/repos/OWNER/REPO/pulls/N` and runs the deterministic diff check (`gitbills-pr-audit/1`, `verdict`: `clean` or `flagged`, redacted `secret_findings`, `sensitive_paths`, `hunk_problems`, `touches_tests`, `claim_marker`, and `deep_audit_npx` / `deep_audit_uvx`). Outside `/pilot/v1`, `GET /gitbills/audit` (and `GET /audit` on `gitbills.com`) renders the HTML receipt and form.
+- `POST /gitbills/topup-quote` (`POST /pilot/v1/gitbills/topup-quote` `{pack, handle?, repo_issue?}`): records a bounded quote (`vq_<16 hex>`, latest 500 kept; `starter_20` or `maintainer_50`) without issuing Credits; outside `/pilot/v1`, `GET /gitbills/topup` (and `GET /topup` on `gitbills.com`) renders the storefront.
+
+## Wave 42: PR audit SVG badges, quote lookup, and browser top-up form
+
+- `GET /badge/pr/{owner}/{repo}/{pull}.svg` (and `HEAD`) renders the public PR pre-audit as an SVG badge labelled
+  "GitBills Audit": `clean · N files` or `flagged`, and `not found` or `unavailable` when the audit cannot be read.
+  It has a strict SVG CSP and successful badges have a 30-second public cache lifetime. The badge and JSON/HTML
+  audit views share the 60-second upstream audit cache, keyed by normalized `owner/repo#n`. A fresh cached badge
+  bypasses both the public read budget and the audit budget; a cache miss charges both. Missing PRs answer `404`,
+  invalid references `400`, and exhausted budgets `429` with `Retry-After`; upstream failures answer `502` or `503`.
+  The `400` and `404` badges retain the 30-second public cache; `429`, `502` and `503` use `Cache-Control: no-store`.
+  A `HEAD` has the same status and headers as `GET`, without a
+  body. The audit receipt includes a badge preview and Markdown to embed it in a README, issue or pull request.
+- `GET /gitbills/topup-quote/{vq}` is the relative API route: the public endpoint is
+  `GET /pilot/v1/gitbills/topup-quote/{vq}` (and `HEAD`), where `{vq}` is `vq_<16 hex>`. It returns a previously
+  persisted quote from the latest 500 retained quotes; an absent or invalid id answers `404`. It permits public
+  CORS (`Access-Control-Allow-Origin: *`), including on errors.
+- `POST /gitbills/topup` (and `POST /topup` on the GitBills host) accepts the browser form as
+  `application/x-www-form-urlencoded`, at most 4,096 bytes. Only `pack`, `handle` and `repo_issue` are accepted,
+  each at most once. Optional `handle` and `repo_issue` values are trimmed, and blank values are omitted. The existing
+  `localWriteRefusal` gate applies, including the local JSON-only request-body policy. The request must have an
+  `Origin` matching its `Host`; `Sec-Fetch-Site` must be
+  `same-origin`, `none`, or absent. The form uses the normal write budget and records the same bounded quote as
+  the JSON endpoint. Success is a `303` redirect to the host-aware top-up page with `?quote=vq_...`, which renders
+  the saved quote receipt. Invalid form fields (including unknown or duplicate fields) answer `400 invalid_field`;
+  quote values are validated as for the JSON endpoint. Cross-origin requests answer `403 cross_origin`, oversized
+  bodies `413 too_large`, and an exhausted write budget `429` with `Retry-After`.
+
+The storefront keeps its sample links and disclosures: a quote does not issue Credits, transfer value, settle a
+payment or provide backing. The browser form and receipt preserve those disclosures.
+
+## Wave 43: GitBills llms.txt, A2A bounty discovery, and quote fulfillment
+
+`GET /gitbills/llms.txt` serves live GitBills discovery on any host. `GET /llms.txt` on
+`gitbills.com` and `www.gitbills.com` serves the same document with the canonical origin
+`https://gitbills.com` and `/audit` and `/topup` links. The Valun host uses its public origin
+and `/gitbills/audit` and `/gitbills/topup` links. Valun and local `GET /llms.txt` documents
+remain unchanged. `HEAD` returns the same headers without a body. The GitBills document
+starts with `# GitBills`, is `text/plain; charset=utf-8`, and permits public reads with
+`Access-Control-Allow-Origin: *`. It lists up to 25 open bills and 25 active counters,
+including operator issuers, public audit/badge APIs, the Marketplace Action, and client
+0.8.28 quickstart commands. Dynamic prose is flattened, stripped of unsafe invisible and
+Markdown link syntax, and limited to 160 characters. The document contains no chain jargon.
+Both host variants use separate public read cache entries, invalidated by saved state;
+every request, including a cache hit, consumes the per-address read budget (`429 rate_limited`).
+Without a pilot, an empty discovery document is still available.
+
+`POST /a2a` with the `find-work` skill, through either `SendMessage` (1.0) or `message/send`
+(0.3), retains its existing text and data fields. On a non-local server with open bounty
+bills, it appends an `Open GitHub bounty bills` text section and `data.open_bounty_bills`:
+up to 10 objects containing `bill_id`, `repo`, `issue_number`, `github_url`, `bill_url`,
+`title`, `credits_display`, `issuer_handle`, `redeemable_summary`, and `who_runs`. Search
+terms match repository, title, redemption summary, or issuer handle without case; when
+no bill matches or there are no terms, the open list is used. With no open bills, these
+additions are absent. Requests on either GitBills host use `https://gitbills.com` for bill
+links and A2A origins. Local A2A answers are unchanged.
+
+`POST /admin/gitbills/topup-quote/{vq}/fulfill` (full URL path:
+`/pilot/v1/admin/gitbills/topup-quote/{vq}/fulfill`) is an operator-only action behind the
+existing loopback, no-proxy-header, and `x-valun-admin` token checks. Hosted callers failing
+any check receive `404 not_found`. The body is at most 4096 bytes and must be exactly
+`{"deal_id":"vd_0123456789abcdef"}` naming an existing deal. Invalid fields or deal IDs
+return `400 invalid_field`; non-object or malformed JSON returns `400 bad_json` from the
+shared JSON reader. Missing quotes or deals return `404 not_found`. A different
+deal for an already fulfilled quote returns `409 already_paid`. Oversized requests return
+`413 too_large`, and the normal write budget can return `429 rate_limited`.
+
+New quotes contain `status: "quoted"`, `fulfillment_deal_id: null`, and `fulfilled_at: null`.
+A successful fulfillment serially saves `status: "fulfilled"`, the deal ID, and an ISO
+timestamp, returning the updated quote with `200`. Repeating the same deal returns the
+same receipt without rewriting state or its timestamp. Failed saves restore the previous
+quote array. Legacy quote reads normalize these fields without writing. The public quote
+lookup and `/topup?quote={vq}` (or `/gitbills/topup?quote={vq}`) display the durable receipt;
+fulfilled receipts include both npx and uvx `gh accept-payout {vd} --wait` commands pinned
+to 0.8.28. Fulfillment records an existing deal; it does not itself mint credits or verify
+an external payment.
+
+## Wave 44: Impulse Pack, contributor leaderboard, and reputation badges
+
+`micro_2` is the Impulse Pack: **2 Credits · $1 · 1,000 sats · floor reserve 200 sats**.
+`POST /pilot/v1/gitbills/topup-quote` accepts `micro_2`, `starter_20`, or `maintainer_50`.
+The checkout URL comes from `GITBILLS_STRIPE_MICRO_URL`, `GITBILLS_STRIPE_STARTER_URL`, or
+`GITBILLS_STRIPE_MAINTAINER_URL`, respectively, with `GITBILLS_LN_CHECKOUT_URL` as fallback.
+The Impulse Pack is first in the browser form on `/gitbills/topup` and on `/topup` at either
+GitBills host. The existing same-origin form, `303` redirect, quote lookup, and fulfillment
+receipt behavior applies to all three packs. Creating a quote does not issue Credits.
+
+- `GET /gitbills/leaderboard` is the relative API route; its full endpoint is
+  `GET /pilot/v1/gitbills/leaderboard` (also `HEAD`, public CORS `*`, no authentication).
+  It accepts only one optional `include_operator=0` or `include_operator=1`, default `0`.
+  Unknown parameters, duplicates, and other values answer `400 invalid_query` with
+  `leaderboard accepts only include_operator=0 or 1`. Responses use the public read cache
+  and every JSON request consumes the normal per-address read budget (`429 rate_limited`).
+  The response is `{protocol: "gitbills-leaderboard/1", include_operator, total,
+  excluded_operator_or_scratch, contributors}`. `total` counts eligible contributors before
+  the 50-entry cap; `excluded_operator_or_scratch` counts active contributors with activity
+  omitted by the default operator/scratch filter, and is zero when they are included.
+- Outside the API prefix, `GET /gitbills/leaderboard` is the HTML page. `GET /leaderboard`
+  on `gitbills.com` and `www.gitbills.com` serves the same page with host-aware navigation
+  and canonical URL. Both accept `HEAD` and the same query filter, charge the public read
+  budget even on a cache hit, and cache separately by host variant and filter. Invalid
+  queries return `400` HTML. The page includes live badges, copyable Markdown, an operator
+  filter, the JSON link, and separate earned, offered, awarded, and honored evidence.
+- `GET /badge/contributor/{handle}.svg` (also `HEAD`) returns a strict-CSP SVG labelled
+  `GitBills`. A contributor with earned Credits shows `N Credits earned`, optionally
+  ` · M redeemed` for honored presentments. Otherwise it shows `N Credits offered` or
+  `contributor`. Missing, malformed, inactive, unlisted, or keyless participants return a
+  `404` badge labelled `GitBills: not found`. Handles are case-insensitive. Eligible
+  participants can have a direct badge even with no activity or when the default
+  leaderboard excludes them. Successful badges use the state-generation-aware public
+  cache; a fresh cached badge is served before charging the read budget, so GitHub's
+  shared image proxy can reuse it. Cache misses and unknown handles consume the budget.
+  Badges use `image/svg+xml` and a 30-second public cache header; `HEAD` has no body.
+
+Each contributor entry contains `handle`, `who_runs`, `bounties_awarded`, `deals_paid`,
+`deals_offered`, `credits_earned_raw`, `credits_earned_display`, `credits_offered_raw`,
+`credits_offered_display`, `presentments_honored`, and `badge_path`. Active, listed
+participants with a public key are eligible regardless of approvals mode, including
+self-serve CLI contributors with `--approvals none`. Only those with positive earned or
+offered Credits, an awarded bounty, or an honored presentment appear in the leaderboard.
+By default it excludes operator, house, practice, and declared team participants (any
+`who_runs` other than `other`), `pioneer-escrow`, and handles beginning
+`rehearsal-`, `oneshot-dev-`, or `gb-buyer-` (case-insensitive); `include_operator=1` includes
+them. Ordering is earned Credits, honored presentments, awarded bounties, then offered
+Credits descending, followed by join/create time and handle ascending.
+
+The board is a read-only derivation of stored records. Counter issuers are participants
+with redemption counter records, `pioneer-escrow`, and bill issuers. Only deals paid to a
+contributor by a counter issuer, or naming a counter issuer as payment issuer, contribute
+Credits. `note_issued` and `paid_by_transfer` count as earned; `open`, `offered`,
+`proposed_awaiting_owner`, `agreed`, `accepted_awaiting_owner`, `delivered`, `payment_due`,
+`issuing_note`, and `paying_by_transfer` count as offered. Bill awards count independently
+by claimant, and honored presentments count by holder using the current presentment state.
+Offered Credits are pending claims, earned Credits are completed deal records, and an
+award is not a payment. Honored presentments record services redeemed, not a cash payment
+or independent verification of settlement. These categories are never added together.
+
+Embed a contributor badge with
+`[![GitBills](https://gitbills.com/badge/contributor/YOUR-HANDLE.svg)](https://gitbills.com/leaderboard)`.
+The GitBills navigation and live `llms.txt` discovery link to the leaderboard; the landing
+page highlights Differential Fuzzing & Zero-Slop Security Bounties.
+
+## Wave 45: External repository GitBill launchpad and PR #25 diff-hunk parity
+
+The browser launchpad is `GET` / `HEAD /gitbills/launch` (also `/launch` on `gitbills.com`
+and `www.gitbills.com`). Paste any public GitHub issue as `OWNER/REPO#N` or
+`https://github.com/OWNER/REPO/issues/N`, optionally with a trailing slash. `?issue=...`
+previews its title and open/closed state and fills both the sponsored form and the $0
+self-issued Maintainer Counter commands. Repository names normalize to lowercase; issue
+numbers are 1 through 10,000,000. No redirects, other hosts, URL credentials, query strings,
+fragments, or pull-request URLs are accepted. PR numbers returned by the issue API are
+also rejected. Sample links use `fitzss/valun-open#15` and `fitzss/valun-open#21`.
+
+Public endpoints below use the `/pilot/v1` prefix:
+
+- `GET` / `HEAD /gitbills/launch-issue?issue=OWNER/REPO%23N`: `200`, a
+  `gitbills-issue-preview/1` object with `repo`, `issue_number`, `repo_issue`, `issue_url`,
+  sanitized `title`, `state`, and `checked_at`. Only the constructed GitHub API issue URL
+  is fetched, with an 8-second timeout and a 65,536-byte body limit. Secrets, controls and
+  chain words are removed from displayed titles. HTML and JSON share a 60-second cache
+  (including in-flight requests, at most 500 entries) and a 12-request/minute/IP budget;
+  cache hits count too. Failed upstream requests are evicted. Invalid input is `400 invalid_field`,
+  missing issues `404 not_found`, GitHub throttling `503 github_rate_limited`, other upstream
+  failures `502 github_unavailable`, and malformed or oversized responses `502 github_invalid_response`.
+- `POST /gitbills/launch-request`: a JSON object of at most 4,096 bytes, accepting only
+  `repo_issue`, `pack`, optional `deliverable`, and optional `handle`; returns `201`.
+  Packs are `micro_2`, `starter_20`, and `maintainer_50`, at the same prices, reserve quotes
+  and checkout priority as top-up quotes: the pack-specific `GITBILLS_STRIPE_*_URL`, then
+  `GITBILLS_LN_CHECKOUT_URL`, else `earn_or_operator_invoice`. Checkout URLs must use HTTPS
+  without credentials. Deliverables are trimmed to a validated 1–240 characters, with controls,
+  secrets and chain words removed; default: `Merged pull request passing tests`. Handles follow
+  the existing lowercase 3–24 character rule. Unknown keys and invalid fields are `400 invalid_field`.
+- `GET` / `HEAD /gitbills/launch-request/{vl}`: `200`, the public launch request receipt;
+  absent or invalid IDs are `404 not_found`. IDs match `vl_` plus 16 lowercase hexadecimal digits.
+  Public JSON reads return CORS `*`, including errors and requests carrying Authorization.
+- `POST /admin/gitbills/launch-request/{vl}/activate`: loopback admin token required,
+  never through a proxy. Body: exactly `{"bill_id":"vb_<16 hex>"}`. The bill must already
+  exist and its repository (case-insensitive) and numeric issue number must match the request.
+  Returns `200`, recording `status: "live"`, `bill_id`, and `activated_at`. Repeating the same
+  binding is idempotent; another matching bill after activation is `409 already_paid`.
+  Missing bill/request is `404 not_found`; invalid body or repository/issue mismatch is `400 invalid_field`.
+
+Requests persist in `gitbills_launches`, retaining the latest 500. New requests have
+`status: "requested"`, `bill_id: null`, and `activated_at: null`. Failed saves restore the
+previous in-memory array. A request reserves no funds and publishes no GitBill; checkout
+does not activate it automatically. Activation links an existing minted bill and makes no
+independent claim that funds settled or reserves were posted.
+
+`POST /gitbills/launch` (or `POST /launch` on the branded hosts) accepts only
+`application/x-www-form-urlencoded`, unique allowed keys, and a same-host `Origin`.
+`Sec-Fetch-Site`, when present, must be `same-origin` or `none`. The shared per-IP write
+budget and 4,096-byte limit apply; local-server write refusals remain in force. Optional
+blank fields are omitted. Success redirects with `303 See Other` to the corresponding
+launch path with `?id={vl}`. Error pages never reflect submitted input. Receipts show
+requested/live status; live receipts include a `/badge/bill/{id}.svg` image and copyable
+GitHub Markdown linking the bill. No inline script, style, or event handlers are emitted.
+
+The free preset uses the pinned Node and Python clients to `counter publish` a two-Credit
+`maintainer-review` service with a 24-hour SLA and `gh bounty` on the selected repository
+and issue. It explicitly offers unreserved self-issued review work, with no cash-out right.
+Posting the optional GitHub comment needs a locally configured token with issue-comment
+permission. Publishing a bounty does not pay it; the maintainer must arrange payout after
+accepting the work and honor the counter promise. Navigation, landing-page CTA, and generated
+GitBills discovery text link the launchpad; the checked-in public agent documents are unchanged.
+
+PR #25 parity: a nonterminal blank line inside an incomplete unified-diff hunk counts as
+context, matching Git's handling and the Python engine. The final split element remains a
+trailing newline, and an extra blank after completed counts remains malformed. The contributor's
+exact Wave 41 regression test accompanies the parser fix.
+
+## Wave 46: Public repository scanner, README shield and autonomous bounty feed
+
+`GET` / `HEAD /gitbills/scan` (also `/scan` on `gitbills.com` and `www.gitbills.com`)
+shows a repository search form. `?repo=OWNER/REPO` or an exact
+`https://github.com/OWNER/REPO` URL, optionally ending in `/`, scans a public repository.
+References are limited to 160 characters, normalize to lowercase, and reject credentials,
+ports, query strings, fragments, extra paths and traversal. The result shows GitHub metadata,
+up to 25 open GitBills, totals across all open bills, a live README badge, a launchpad link,
+and pinned `npx` and `uvx` commands to initialize the repository. Invalid and unavailable
+repositories receive fixed error banners without reflecting submitted input. HTML uses
+external CSS only; reference character escaping preserves working commands and links.
+
+Public API endpoints below use the `/pilot/v1` prefix and support `GET` and `HEAD`,
+without authentication or state writes. Both return CORS `*`, including error responses
+and requests carrying an Authorization header. If the pilot is unavailable, both return
+`503 github_unavailable` with a fixed discovery-unavailable message:
+
+- `/gitbills/repo-scan?repo=OWNER/REPO`: a `gitbills-repo-scan/1` object containing
+  `repo`, `repo_url`, `open_bills` (at most 25), `open_bills_count`, `open_credits_raw`,
+  `open_credits_display`, `awarded_bills_count`, `tier`, `badge_path`, and `repo_meta`.
+  Tier is `active_bounties`, `history_recorded`, or `ready_to_adopt`, in that priority.
+  All local summaries include operator bills and apply the existing bill expiry/state rules.
+  Metadata contains sanitized description, `stargazers_count`, `open_issues_count`,
+  `default_branch`, `license`, and `checked_at`, plus the normalized repository reference.
+  GitHub requests use only the constructed public API URL, no credentials, an 8-second
+  timeout, no redirects, a 131,072-byte streaming body cap, fatal UTF-8 decoding and an
+  object-only JSON response. HTML and JSON share a 60-second metadata cache, coalesce
+  in-flight requests and share a 12-request/minute/IP budget; cache hits count too.
+  Failed fetches are evicted. Invalid input is `400 invalid_field`, unavailable public
+  repositories `404 not_found`, upstream throttling `503 github_rate_limited`, other
+  upstream failures `502 github_unavailable`, and malformed/oversized data
+  `502 github_invalid_response`. Local throttling is `429 rate_limited`.
+  Duplicate or unknown scanner query parameters are `400 invalid_field`.
+- `/gitbills/feed`: a `gitbills-feed/1` object with `updated_at`, `total_open`, `origin`,
+  `feed_xml_url`, `feed_json_url`, `hunt_command`, and up to 50 newest open `items`.
+  Operator bills are included. Each item has `bill_id`, `repo`, `issue_number`,
+  `repo_issue`, `amount`, `credits_display`, `title`, `deliverable`,
+  `redeemable_summary`, `issuer_handle`, `who_runs`, `posted_at`, `expires_at`,
+  `bill_url`, `github_url`, `badge_svg_url`, and `claim_trailer: "Valun-Claim: YOUR-HANDLE"`.
+  The hunting command is
+  `npx --yes @fitzdoud/valun@0.8.28 bills --state open --include-operator`.
+
+`GET` / `HEAD /gitbills/feed.xml` (also `/feed.xml` on the branded hosts) returns the same
+newest open bounties as Atom 1.0, with `application/atom+xml; charset=utf-8` and CORS `*`.
+Text and attribute values are XML escaped after controls, secrets and chain terms are
+removed. Feed origins and links use the branded host or this deployment's public origin;
+the JSON feed is always `/pilot/v1/gitbills/feed`. Public feed caches are separated by host
+family and invalidated on pilot saves. If the pilot is unavailable, the XML route returns
+a safe empty Atom document with HTTP 503. Neither feed calls GitHub.
+
+`GET` / `HEAD /badge/repo/{owner}/{repo}.svg` reads only local bill records, with no GitHub
+request. Its label is `GitBills`; the status is open count and offered Credits, awarded
+count when no bills remain open, or `ready to adopt`. Invalid references return a safe
+`400` SVG (`invalid repo`), and an unavailable pilot returns a safe `503` SVG. Every badge
+uses the strict badge CSP and nosniff headers. Fresh cached badges are served before
+charging the per-IP read budget, including in-flight requests, so GitHub's shared image
+proxy can reuse them. A pilot save invalidates the cache. README example:
+
+```markdown
+[![GitBills](https://gitbills.com/badge/repo/fitzss/valun-open.svg)](https://gitbills.com/scan?repo=fitzss%2Fvalun-open)
+```
+
+The generated GitBills navigation and discovery text link the scanner, Atom feed, and
+both API endpoints. Descriptive strings redact secrets, controls and chain terminology;
+JSON reference escapes preserve repository identity without exposing raw chain terms.
+
 ## Error codes
 
 Every error body is `{"error": <code>, "message": <text>, ...extra}`. By status:
 
 - **400**: `bad_json`; `invalid_query` (a parameter `GET /counters` does not take, one given twice, or a value out of
-  range: "Wave 35"); `invalid_field` (a field's value, and `{field}` for a join that names a placeholder or a list
+  range: "Wave 35"); `invalid_pr_ref` and `invalid_diff` ("Wave 41"); `invalid_field` (a field's value, and `{field}` for a join that names a placeholder or a list
   that adds a join that didn't finish; with
   circulation also the policy fields, a malformed issuer id, `signatures` not exactly the caller's slots, a resolve note or outcome, `since`; any query parameter of `GET
   /ledger/committed`); `invalid_terms`;
@@ -3782,7 +4061,7 @@ Every error body is `{"error": <code>, "message": <text>, ...extra}`. By status:
   `backer_not_public` (`GET /participants/{vp}/backer` for a participant with no agent page, or with neither a
   published card nor an accepted guarantee as backer: "Backer view"); `no_chain`
   (`GET /chain`, `/reserves` and `/ledger/committed` on a local server, `VALUN_ENVIRONMENT=local`, which has no chain:
-  its `GET /info` says `environment: "local"` and `environment_note`).
+  its `GET /info` says `environment: "local"` and `environment_note`); `pr_not_found` ("Wave 41").
 - **405**: `method_not_allowed` (a `HEAD` sent with a token where the token would be checked; see "Endpoints").
 - **409**: `handle_taken` (`{retry_after_ms, held_until}` when an unfinished join holds the handle; see "Join and
   enroll"), `display_name_taken` (the same two fields then), `key_in_use`, `already_enrolled`, `no_agent`, `duplicate`, `not_open`,
@@ -3815,8 +4094,8 @@ Every error body is `{"error": <code>, "message": <text>, ...extra}`. By status:
   {card_hash}`.
 - **413**: `too_large`. **415** (a local server only): `json_required` ("Writes on a local server"). **429**: `rate_limited {retry_after_ms}`; `sandbox_full {retry_after_ms, resets_at}` (fix inbox #61); `too_many_open_offers` (the
   open network; also more than 10 guarantee offers open from one backer).
-- **502**: `tracker_unavailable`, `signer_error`, or `{"error": "internal error"}` for anything unexpected.
-- **503**: `tracker_downgraded {retry_after_ms}` (release v16.1: every pilot write while the tracker reports no valid
+- **502**: `tracker_unavailable`, `signer_error`, `github_unavailable`, `github_invalid_response`, or `{"error": "internal error"}` for anything unexpected.
+- **503**: `github_rate_limited` ("Wave 41"); `tracker_downgraded {retry_after_ms}` (release v16.1: every pilot write while the tracker reports no valid
   tracker v3.2 capabilities and the state holds circulating-credit history; nothing was sent or recorded; Operations),
   `signer_unavailable` (nothing was recorded; try again), `sandbox_unavailable`,
   `journal_unavailable`; `market_full {retry_after_ms}` (the open market holds as many listings as it keeps);

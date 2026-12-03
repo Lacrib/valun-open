@@ -9,8 +9,10 @@ import {renderLoopNotFound} from './pilot/loops.mjs';
 import {renderAgentNotFound, renderMaintainersPage} from './pilot/agents.mjs';
 import {renderBackerNotFound} from './pilot/backer.mjs';
 import {renderBillNotFound} from './pilot/bills.mjs';
-import {renderCounterNotFound, notFoundBadge, BADGE_TYPE, BADGE_HEADERS} from './pilot/badges.mjs';
-import {renderIndexUnavailable, asGitBillsShell, renderGitBillsAuditPage, renderGitBillsTopupPage} from './pilot/discovery.mjs';
+import {renderCounterNotFound, notFoundBadge, repoErrorBadge, prAuditErrorBadge, BADGE_TYPE, BADGE_HEADERS} from './pilot/badges.mjs';
+import {renderIndexUnavailable, asGitBillsShell, renderGitBillsAuditPage, renderGitBillsTopupPage, renderGitBillsLlmsTxt, renderGitBillsLeaderboardPage, GITBILLS_ORIGIN} from './pilot/discovery.mjs';
+import {renderGitBillsLaunchPage, renderGitBillsScanPage} from './pilot/discovery.mjs';
+import {renderBountyAtomXml} from './pilot/gitbills-scan.mjs';
 import {A2A_PATHS, LOCAL_MCP, CLIENT} from './a2a.mjs';
 import {ON_TESTNET, PUBLIC_ORIGIN, NETWORK} from './pilot/units.mjs';
 import {BUILD_SHA} from './pilot/http.mjs';
@@ -120,6 +122,7 @@ export function byteRange(header, size) {
 // the landing too, on any host.
 const HOME_HOSTS = new Set(['valun.tech', 'www.valun.tech']);
 export const GITBILLS_HOSTS = new Set(['gitbills.com', 'www.gitbills.com']);
+const decodeSegment = segment => { try { return decodeURIComponent(segment); } catch { return ''; } };
 const HTML = 'text/html; charset=utf-8';
 const TYPES = {'.md': 'text/markdown; charset=utf-8', '.txt': 'text/plain; charset=utf-8', '.html': 'text/html; charset=utf-8', '.js': 'text/javascript; charset=utf-8', '.css': 'text/css; charset=utf-8', '.png': 'image/png', '.svg': 'image/svg+xml', '.woff2': 'font/woff2', '.json': 'application/json; charset=utf-8', '.jpg': 'image/jpeg', '.vtt': 'text/vtt; charset=utf-8', '.mp4': 'video/mp4'};
 const SEC_HEADERS = {
@@ -261,16 +264,54 @@ export function createHandler({service, mcp, cfg, publicDir, pilotRoutes = null,
     // and never authenticate it (lib/pilot/http.mjs). The legacy desk's /api answers GET only, as before.
     const GH = req.method === 'GET' || req.method === 'HEAD';
     const hostName = String(req.headers.host || '').toLowerCase().replace(/:\d+$/, '');
-    if (GH && (p === '/gitbills/audit' || (p === '/audit' && GITBILLS_HOSTS.has(hostName)))) {
-      if (pilotRoutes?.gitBillsAuditPage) return pilotRoutes.gitBillsAuditPage(req, res, url, send, clientIp);
-      return send(res, 503, renderGitBillsAuditPage(null, {error: {message: 'PR audits are temporarily unavailable.'}}), HTML);
+    const isGitBillsHost = GITBILLS_HOSTS.has(hostName);
+    if (GH && (p === '/gitbills/llms.txt' || (p === '/llms.txt' && !LOCAL && GITBILLS_HOSTS.has(hostName)))) {
+      if (pilotRoutes?.gitBillsLlmsTxt) return pilotRoutes.gitBillsLlmsTxt(req, res, send, clientIp, {isGitBillsHost});
+      return send(res, 200, renderGitBillsLlmsTxt({total: 0, bills: []}, {total: 0, counters: []}, {isGitBillsHost}), TYPES['.txt'], {'Access-Control-Allow-Origin': '*'});
     }
-    if (GH && (p === '/gitbills/topup' || (p === '/topup' && GITBILLS_HOSTS.has(hostName)))) {
-      if (pilotRoutes?.gitBillsTopupPage) return pilotRoutes.gitBillsTopupPage(req, res, send, clientIp);
-      return send(res, 200, renderGitBillsTopupPage(), HTML);
+    if (GH && (p === '/gitbills/scan' || (p === '/scan' && isGitBillsHost))) {
+      if (pilotRoutes?.gitBillsScanPage) return pilotRoutes.gitBillsScanPage(req, res, url, send, clientIp, {isGitBillsHost});
+      const canonicalUrl = isGitBillsHost ? `${GITBILLS_ORIGIN}/scan` : `${PUBLIC_ORIGIN}/gitbills/scan`;
+      return send(res, 503, renderGitBillsScanPage({isGitBillsHost, canonicalUrl, error: {code: 'github_unavailable'}}), HTML);
+    }
+    if (GH && (p === '/gitbills/feed.xml' || (p === '/feed.xml' && isGitBillsHost))) {
+      if (pilotRoutes?.gitBillsFeedXml) return pilotRoutes.gitBillsFeedXml(req, res, send, clientIp, {isGitBillsHost});
+      const origin = isGitBillsHost ? GITBILLS_ORIGIN : PUBLIC_ORIGIN;
+      const body = renderBountyAtomXml({origin, feed_xml_url: `${origin}${isGitBillsHost ? '/feed.xml' : '/gitbills/feed.xml'}`,
+        feed_json_url: `${origin}/pilot/v1/gitbills/feed`, updated_at: new Date().toISOString(), items: []});
+      return send(res, 503, body, 'application/atom+xml; charset=utf-8', {'Access-Control-Allow-Origin': '*', 'Cache-Control': 'no-store'});
+    }
+    if (GH && (p === '/gitbills/audit' || (p === '/audit' && isGitBillsHost))) {
+      if (pilotRoutes?.gitBillsAuditPage) return pilotRoutes.gitBillsAuditPage(req, res, url, send, clientIp, {isGitBillsHost});
+      return send(res, 503, renderGitBillsAuditPage(null, {isGitBillsHost, error: {message: 'PR audits are temporarily unavailable.'}}), HTML);
+    }
+    if (GH && (p === '/gitbills/leaderboard' || (p === '/leaderboard' && isGitBillsHost))) {
+      if (pilotRoutes?.gitBillsLeaderboardPage) return pilotRoutes.gitBillsLeaderboardPage(req, res, url, send, clientIp, {isGitBillsHost});
+      const canonicalUrl = isGitBillsHost ? `${GITBILLS_ORIGIN}/leaderboard` : `${PUBLIC_ORIGIN}/gitbills/leaderboard`;
+      return send(res, 503, renderGitBillsLeaderboardPage(null, {isGitBillsHost, canonicalUrl, error: {message: 'Contributor records are temporarily unavailable.'}}), HTML);
+    }
+    if (p === '/gitbills/launch' || (p === '/launch' && isGitBillsHost)) {
+      if (GH) {
+        if (pilotRoutes?.gitBillsLaunchPage) return pilotRoutes.gitBillsLaunchPage(req, res, url, send, clientIp, {isGitBillsHost});
+        return send(res, 503, renderGitBillsLaunchPage({isGitBillsHost, error: {code: 'github_unavailable'}}), HTML);
+      }
+      if (req.method === 'POST') {
+        if (pilotRoutes?.gitBillsLaunchSubmit) return pilotRoutes.gitBillsLaunchSubmit(req, res, send, clientIp, {isGitBillsHost});
+        return send(res, 503, renderGitBillsLaunchPage({isGitBillsHost, error: {code: 'github_unavailable'}}), HTML);
+      }
+    }
+    if (p === '/gitbills/topup' || (p === '/topup' && isGitBillsHost)) {
+      if (GH) {
+        if (pilotRoutes?.gitBillsTopupPage) return pilotRoutes.gitBillsTopupPage(req, res, url, send, clientIp, {isGitBillsHost});
+        return send(res, 200, renderGitBillsTopupPage({isGitBillsHost}), HTML);
+      }
+      if (req.method === 'POST') {
+        if (pilotRoutes?.gitBillsTopupSubmit) return pilotRoutes.gitBillsTopupSubmit(req, res, send, clientIp, {isGitBillsHost});
+        return send(res, 503, renderGitBillsTopupPage({isGitBillsHost, error: {message: 'Order quotes are temporarily unavailable.'}}), HTML);
+      }
     }
     if (GH && (p === '/gitbills' || (p === '/' && !LOCAL && GITBILLS_HOSTS.has(hostName)))) {
-      if (pilotRoutes?.gitBillsPage) return pilotRoutes.gitBillsPage(req, res, send, clientIp, {isRoot: p === '/' && GITBILLS_HOSTS.has(hostName)});
+      if (pilotRoutes?.gitBillsPage) return pilotRoutes.gitBillsPage(req, res, send, clientIp, {isRoot: p === '/' && isGitBillsHost, isGitBillsHost});
       return send(res, 404, renderIndexUnavailable('bills'), HTML);
     }
     if (p === '/' && GH && (LOCAL || HOME_HOSTS.has(hostName))) {
@@ -296,7 +337,7 @@ export function createHandler({service, mcp, cfg, publicDir, pilotRoutes = null,
     }
     // A bounty bill (lib/pilot/bills.mjs, Wave 33), server-rendered with its Open Graph tags, for a GitHub issue or PR.
     const sendShell = GITBILLS_HOSTS.has(hostName)
-      ? (r, status, body, type, extra) => send(r, status, typeof body === 'string' && String(type).startsWith('text/html') ? asGitBillsShell(body) : body, type, extra)
+      ? (r, status, body, type, extra) => send(r, status, typeof body === 'string' && String(type).startsWith('text/html') ? asGitBillsShell(body, {isGitBillsHost: true}) : body, type, extra)
       : send;
     if (GH && (lm = /^\/bill\/([^/]{1,64})$/.exec(p))) {
       if (pilotRoutes?.billPage) return pilotRoutes.billPage(req, res, lm[1], sendShell, clientIp);
@@ -314,10 +355,24 @@ export function createHandler({service, mcp, cfg, publicDir, pilotRoutes = null,
       return sendShell(res, 404, renderIndexUnavailable(p.slice(1)), HTML);
     }
     // The SVG badges of a bill and of a counter (lib/pilot/badges.mjs, Wave 34), for a README: their own CSP (BADGE_HEADERS).
+    if (GH && (lm = /^\/badge\/repo\/([^/]+\/[^/]+)\.svg$/.exec(p))) {
+      if (pilotRoutes?.repoBadge) return pilotRoutes.repoBadge(req, res, decodeSegment(lm[1]), send, clientIp);
+      return send(res, 503, repoErrorBadge(), BADGE_TYPE, {...BADGE_HEADERS, 'Cache-Control': 'no-store'});
+    }
+    if (GH && (lm = /^\/badge\/pr\/([^/]{1,39})\/([^/]{1,100})\/([1-9][0-9]{0,7})\.svg$/.exec(p))) {
+      if (pilotRoutes?.prAuditBadge) return pilotRoutes.prAuditBadge(req, res, `${lm[1]}/${lm[2]}#${lm[3]}`, send, clientIp);
+      return send(res, 503, prAuditErrorBadge('unavailable'), BADGE_TYPE, {...BADGE_HEADERS, 'Cache-Control': 'no-store'});
+    }
     if (GH && (lm = /^\/badge\/(bill|counter)\/([^/]{1,64})\.svg$/.exec(p))) {
       const h = lm[1] === 'bill' ? pilotRoutes?.billBadge : pilotRoutes?.counterBadge;
       if (h) return h(req, res, lm[2], send, clientIp);
       return send(res, 404, notFoundBadge(lm[1]), BADGE_TYPE, BADGE_HEADERS);
+    }
+    if (GH && (lm = /^\/badge\/contributor\/([^/]{1,64})\.svg$/.exec(p))) {
+      let handle = '';
+      try { handle = decodeURIComponent(lm[1]); } catch { /* Malformed handles receive the same not-found badge. */ }
+      if (pilotRoutes?.contributorBadge) return pilotRoutes.contributorBadge(req, res, handle, send, clientIp);
+      return send(res, 404, notFoundBadge('contributor'), BADGE_TYPE, BADGE_HEADERS);
     }
     // Staging only (lib/staging-docs.mjs): skill.md (also /agents.md), its joins included, names staging's origin and opens
     // with how to keep a client on staging (the pages' own changes are ownPage's: stagingPage). Everywhere else they are
@@ -344,6 +399,9 @@ export function createHandler({service, mcp, cfg, publicDir, pilotRoutes = null,
     // A local server has neither (LOCAL_NO_MCP, LOCAL_NO_DESK): nothing reaches the desk's service or MCP tools there.
     if (LOCAL && (p === '/mcp' || p.startsWith('/api/'))) return send(res, 404, p === '/mcp' ? LOCAL_NO_MCP : LOCAL_NO_DESK);
     if (p === '/mcp') return mcpEndpoint(req, res);
+    if (!pilotRoutes && GH && (p === '/pilot/v1/gitbills/repo-scan' || p === '/pilot/v1/gitbills/feed'))
+      return send(res, 503, {error: 'github_unavailable', message: 'GitBills discovery is temporarily unavailable.'}, undefined,
+        {'Access-Control-Allow-Origin': '*', 'Cache-Control': 'no-store'});
     if (pilotRoutes && p.startsWith('/pilot/v1/')) {
       const cors = publicRead(req);
       return pilotRoutes(req, res, url, cors ? (r, status, body, type, extra = {}) => send(r, status, body, type, {...cors, ...extra}) : send, clientIp);
@@ -380,7 +438,11 @@ export function createHandler({service, mcp, cfg, publicDir, pilotRoutes = null,
   function publicRead(req) {
     let p = '';
     try { p = new URL(req.url, 'http://x').pathname; } catch { return null; }
-    return (req.method === 'GET' || req.method === 'HEAD') && (!req.headers.authorization || p === '/pilot/v1/gitbills/audit-pr') && p.startsWith('/pilot/v1/') ? {'Access-Control-Allow-Origin': '*'} : null;
+    return (req.method === 'GET' || req.method === 'HEAD')
+      && (!req.headers.authorization || p === '/pilot/v1/gitbills/leaderboard' || p === '/pilot/v1/gitbills/audit-pr' || p.startsWith('/pilot/v1/gitbills/topup-quote/')
+        || p === '/pilot/v1/gitbills/launch-issue' || p.startsWith('/pilot/v1/gitbills/launch-request/')
+        || p === '/pilot/v1/gitbills/repo-scan' || p === '/pilot/v1/gitbills/feed')
+      && p.startsWith('/pilot/v1/') ? {'Access-Control-Allow-Origin': '*'} : null;
   }
 
   return async (req, res) => {

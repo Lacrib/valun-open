@@ -77,8 +77,8 @@
 .index-meta { display: flex; flex-wrap: wrap; align-items: center; gap: 0.5em; margin: 0 0 0.5rem; }
 .bill-card .index-title { font: 400 1.15rem/1.35 var(--sans); letter-spacing: 0; text-transform: none; color: var(--line); margin: 0 0 0.3rem; overflow-wrap: anywhere; }
 .index-title a { color: var(--line); }
-.index-redeem, .index-cover { margin: 0.3rem 0 0; font-size: 0.94rem; }
-.index-redeem .label { font: 400 0.72rem/1.4 var(--mono); letter-spacing: 0.12em; text-transform: uppercase; color: var(--dust); margin-right: 0.4em; }
+.index-redeem, .index-cover, .index-deliverable { margin: 0.3rem 0 0; font-size: 0.94rem; }
+.index-redeem .label, .index-deliverable .label { font: 400 0.72rem/1.4 var(--mono); letter-spacing: 0.12em; text-transform: uppercase; color: var(--dust); margin-right: 0.4em; }
 .index-cover { color: var(--dust); }
 .index-cover.active { color: var(--work); }
 .index-amount { font: 300 1.6rem/1.1 var(--sans); font-variant-numeric: tabular-nums; margin: 0; white-space: nowrap; }
@@ -93,5 +93,39 @@
 .pr-input { flex: 1 1 20rem; min-width: 0; padding: 0.65rem 0.8rem; border: 1px solid var(--rule-strong); border-radius: 3px; background: var(--space); color: var(--line); font: inherit; }
 .pr-form button { padding: 0.65rem 1rem; border: 1px solid var(--live); border-radius: 3px; background: var(--space); color: var(--live); font: inherit; cursor: pointer; }
 .pr-input:focus-visible, .pr-form button:focus-visible { outline: 2px solid var(--live); outline-offset: 3px; }
+.pr-samples { display: flex; flex-wrap: wrap; gap: 0.25rem 0.5rem; margin: -0.6rem 0 1.4rem; color: var(--dust); font-size: 0.9rem; }
+.topup-form { display: grid; grid-template-columns: minmax(0, 1fr); gap: 0.6rem; margin: 0 0 1.4rem; max-width: 38rem; }
+.topup-form label { margin-top: 0.4rem; color: var(--dust); font-size: 0.9rem; }
+.topup-form input, .topup-form select { min-width: 0; width: 100%; box-sizing: border-box; padding: 0.65rem 0.8rem; border: 1px solid var(--rule-strong); border-radius: 3px; background: var(--space); color: var(--line); font: inherit; }
+.topup-form button { justify-self: start; margin-top: 0.5rem; padding: 0.65rem 1rem; border: 1px solid var(--live); border-radius: 3px; background: var(--space); color: var(--live); font: inherit; cursor: pointer; }
+.topup-form input:focus-visible, .topup-form select:focus-visible, .topup-form button:focus-visible { outline: 2px solid var(--live); outline-offset: 3px; }
+.quote-receipt { margin-bottom: 1rem; }
+.quote-receipt .facts { font-variant-numeric: tabular-nums; }
 .verdict-clean { color: var(--live); }
 .verdict-flagged { color: var(--caution); }
+
+/* Contributor records keep promised credits distinct from paid and redeemed work. */
+.contributors-table-wrap { max-width: 100%; overflow-x: auto; margin: 0 0 1.3rem; }
+.contributors-table-wrap:focus-visible { outline: 2px solid var(--live); outline-offset: 3px; }
+.contributors-table { width: 100%; border-collapse: collapse; font-size: 0.9rem; font-variant-numeric: tabular-nums; }
+.contributors-table th, .contributors-table td { padding: 0.85rem 0.75rem; text-align: left; vertical-align: top; border-bottom: 1px solid var(--rule); }
+.contributors-table th:first-child, .contributors-table td:first-child { padding-left: 0; }
+.contributors-table thead th { color: var(--dust); font: 400 0.7rem/1.5 var(--mono); letter-spacing: 0.08em; text-transform: uppercase; }
+.contributors-table tbody th { min-width: 15rem; font-weight: 400; overflow-wrap: anywhere; }
+.contributor-handle { display: inline-block; margin-right: 0.4rem; }
+.contributors-table tbody td { min-width: 7rem; }
+.contributors-table strong { color: var(--live); font-weight: 400; }
+.contributor-detail { display: block; margin-top: 0.35rem; color: var(--dust); font-size: 0.8rem; }
+.bill-card .contributor-badge { margin: 0.6rem 0 0; line-height: 0; }
+.security-bounties p { margin-bottom: 1rem; }
+.launch-cta { padding: 1.2rem; margin: 1rem 0; border: 1px solid var(--live); border-radius: 4px; }
+.launch-link { display: inline-block; padding: 0.65rem 1rem; border: 1px solid var(--live); border-radius: 3px; color: var(--live); }
+.launch-link:focus-visible { outline: 2px solid var(--live); outline-offset: 3px; }
+.issue-preview, .launch-receipt { overflow-wrap: anywhere; margin-bottom: 1.4rem; }
+.launch-receipt .facts { font-variant-numeric: tabular-nums; }
+
+/* Repository discovery uses the shared accessible form and live bill list. */
+.bill-card .repo-scan-title { font: 400 clamp(1.3rem, 4vw, 1.8rem)/1.35 var(--sans); letter-spacing: 0; text-transform: none; overflow-wrap: anywhere; }
+.repo-scan-title a { color: var(--line); }
+.repo-scan-facts { font-variant-numeric: tabular-nums; }
+.repo-scan-result .badges { margin-bottom: 1.5rem; }

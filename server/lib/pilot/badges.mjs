@@ -20,6 +20,7 @@ import {pageHead, pageTail, billClient, lifecycleStage, HONESTY_NOTE, BILL_LABEL
 import {creditsText} from './presentment.mjs';
 import {PUBLIC_ORIGIN, ON_TESTNET} from './units.mjs';
 import {LOCAL} from '../environment.mjs';
+import {safeLaunchText} from './gitbills-launch.mjs';
 
 const day = t => (Number.isFinite(Date.parse(t)) ? `${new Date(Date.parse(t)).toISOString().slice(0, 16).replace('T', ' ')} UTC` : 'unknown');
 const plural = (n, w) => `${n} ${w}${n === 1 ? '' : 's'}`;
@@ -34,6 +35,18 @@ export const counterPageUrl = handle => `${PUBLIC_ORIGIN}/counter/${handle}`;
 export const COUNTER_LABEL = ON_TESTNET ? 'Redemption Counter (testnet)' : 'Redemption Counter';
 export const counterBadgePath = handle => `/badge/counter/${handle}.svg`;
 export const counterEmbedMarkdown = handle => `[![${COUNTER_LABEL}](${PUBLIC_ORIGIN}${counterBadgePath(handle)})](${counterPageUrl(handle)})`;
+export const PR_AUDIT_LABEL = 'GitBills Audit';
+export const prAuditBadgePath = (repo, pullNumber) => `/badge/pr/${repo}/${pullNumber}.svg`;
+export const prAuditEmbedMarkdown = (repo, pullNumber, {origin = 'https://gitbills.com', auditPath = '/audit'} = {}) =>
+  `[![${PR_AUDIT_LABEL}](${origin}${prAuditBadgePath(repo, pullNumber)})](${origin}${auditPath}?pr=${encodeURIComponent(`${repo}#${pullNumber}`)})`;
+export const CONTRIBUTOR_LABEL = 'GitBills';
+export const contributorBadgePath = handle => `/badge/contributor/${handle}.svg`;
+export const contributorEmbedMarkdown = (handle, {origin = 'https://gitbills.com', leaderboardPath = '/leaderboard'} = {}) =>
+  `[![${CONTRIBUTOR_LABEL}](${origin}${contributorBadgePath(handle)})](${origin}${leaderboardPath})`;
+export const REPO_BADGE_LABEL = 'GitBills';
+export const repoBadgePath = repo => `/badge/repo/${repo}.svg`;
+export const repoEmbedMarkdown = (repo, {origin = 'https://gitbills.com', scanPath = '/scan'} = {}) =>
+  `[![${REPO_BADGE_LABEL}](${origin}${repoBadgePath(repo)})](${origin}${scanPath}?repo=${encodeURIComponent(repo)})`;
 // The command a holder of the issuer's notes presents them with (the released client's `valun present`). With --wait
 // (Wave 39) it stays until the issuer delivers, accepts the delivery and co-signs the set-off, so one command redeems.
 export const presentCommand = (handle, service, client) =>
@@ -182,4 +195,30 @@ export function counterBadge(r) {
   const color = !active ? COLORS.dust : st.dishonored_presentments > 0 ? COLORS.caution : COLORS.live;
   return renderBadge(COUNTER_LABEL, `${head} · ${st.honored_presentments} Honored · ${st.dishonored_presentments} ${st.dishonored_presentments === 1 ? 'Dishonor' : 'Dishonors'}`, color);
 }
-export const notFoundBadge = kind => (kind === 'bill' ? renderBadge(BILL_LABEL, 'Not Found') : renderBadge(COUNTER_LABEL, 'None'));
+export function prAuditBadge(audit) {
+  if (audit?.verdict === 'clean') return renderBadge(PR_AUDIT_LABEL, `clean · ${plural(Number(audit.files_changed) || 0, 'file')}`, COLORS.live);
+  if (audit?.verdict === 'flagged') return renderBadge(PR_AUDIT_LABEL, 'flagged', COLORS.caution);
+  return renderBadge(PR_AUDIT_LABEL, 'unavailable', COLORS.dust);
+}
+export const prAuditErrorBadge = code => renderBadge(PR_AUDIT_LABEL,
+  code === 'pr_not_found' || code === 'invalid_pr_ref' ? 'not found' : 'unavailable', COLORS.dust);
+export function contributorBadge(summary) {
+  if (summary.credits_earned_raw > 0) {
+    const redeemed = summary.presentments_honored > 0 ? ` · ${summary.presentments_honored} redeemed` : '';
+    return renderBadge(CONTRIBUTOR_LABEL, `${summary.credits_earned_display} earned${redeemed}`, COLORS.live);
+  }
+  if (summary.credits_offered_raw > 0) return renderBadge(CONTRIBUTOR_LABEL, `${summary.credits_offered_display} offered`, COLORS.work);
+  return renderBadge(CONTRIBUTOR_LABEL, 'contributor', COLORS.dust);
+}
+export function repoBadge(summary) {
+  const open = Math.max(0, Math.trunc(Number(summary?.open_bills_count) || 0));
+  const awarded = Math.max(0, Math.trunc(Number(summary?.awarded_bills_count) || 0));
+  if (open) return renderBadge(REPO_BADGE_LABEL,
+    safeLaunchText(`${open} open · ${summary.open_credits_display ?? creditsText(summary.open_credits_raw ?? 0)}`), COLORS.live);
+  if (awarded) return renderBadge(REPO_BADGE_LABEL, `${awarded} awarded`, COLORS.work);
+  return renderBadge(REPO_BADGE_LABEL, 'ready to adopt', COLORS.work);
+}
+export const repoErrorBadge = () => renderBadge(REPO_BADGE_LABEL, 'invalid repo', COLORS.dust);
+export const notFoundBadge = kind => (kind === 'pr' ? renderBadge(PR_AUDIT_LABEL, 'not found')
+  : kind === 'contributor' ? renderBadge(CONTRIBUTOR_LABEL, 'not found')
+    : kind === 'bill' ? renderBadge(BILL_LABEL, 'Not Found') : renderBadge(COUNTER_LABEL, 'None'));
