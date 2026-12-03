@@ -72,20 +72,31 @@ export function isPrivateEnvelope(value) {
   return typeof value === 'string' && value.startsWith(PREFIX);
 }
 
-const b64Chars = n => Math.floor((4 * n + 2) / 3);
-
-/** The length of the envelope of `plaintextBytes` bytes of UTF-8 for this network and field kind, in characters (ASCII). */
+/** The envelope length in ASCII characters. Counts must be safe integers; names are validated as for encrypt(). */
 export function envelopeChars(plaintextBytes, network, fieldKind) {
-  return PREFIX.length + network.length + 1 + 66 + 1 + 66 + 1 + fieldKind.length + 1 + 2 * NONCE_BYTES + 1
-    + b64Chars(plaintextBytes) + 1 + 2 * TAG_BYTES;
+  checkNetwork(network);
+  checkFieldKind(fieldKind);
+  if (!Number.isSafeInteger(plaintextBytes) || plaintextBytes < 0) {
+    throw refuse('bad_arguments', 'plaintext_bytes must be a nonnegative safe integer');
+  }
+  const fixed = PREFIX.length + network.length + 1 + 66 + 1 + 66 + 1 + fieldKind.length + 1 + 2 * NONCE_BYTES + 1
+    + 1 + 2 * TAG_BYTES;
+  // Evaluate the integer formula exactly before converting back to the public Number result.
+  const length = BigInt(fixed) + (4n * BigInt(plaintextBytes) + 2n) / 3n;
+  if (length > BigInt(Number.MAX_SAFE_INTEGER)) {
+    throw refuse('bad_arguments', 'the envelope length exceeds the safe integer range');
+  }
+  return Number(length);
 }
 
 /**
  * The most UTF-8 bytes of text whose envelope is at most maxChars characters long (a server's limit on the field it
- * travels in), at most MAX_PLAINTEXT_BYTES; -1 when not even an empty text fits.
+ * travels in), at most MAX_PLAINTEXT_BYTES; -1 when not even an empty text fits. maxChars must be a safe integer.
  */
 export function maxPlaintextBytes(maxChars, network, fieldKind) {
-  const room = maxChars - envelopeChars(0, network, fieldKind);
+  const empty = envelopeChars(0, network, fieldKind);
+  if (!Number.isSafeInteger(maxChars)) throw refuse('bad_arguments', 'max_chars must be a safe integer');
+  const room = maxChars - empty;
   return room < 0 ? -1 : Math.min(MAX_PLAINTEXT_BYTES, Math.floor(room * 3 / 4));
 }
 

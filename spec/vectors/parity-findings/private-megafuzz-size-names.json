@@ -1,0 +1,27 @@
+{
+ "about": "Envelope sizing accepts the same network and field-kind names as encryption, avoiding UTF-16/code-point and object-coercion disagreements.",
+ "cases": [],
+ "adversarial_cases": [
+  {
+   "name": "non-network astral character cannot change the size by runtime",
+   "kind": "private_max",
+   "args": {"max_chars": 2000, "network": "\ud83d\ude00", "field_kind": "description"},
+   "error_messages": true,
+   "expect": {"error": "bad_arguments", "message": "network must be a Valun network name, such as valun-testnet-1"}
+  },
+  {
+   "name": "object is not a network name",
+   "kind": "private_envelope_chars",
+   "args": {"plaintext_bytes": 2000, "network": {}, "field_kind": "description"},
+   "error_messages": true,
+   "expect": {"error": "bad_arguments", "message": "network must be a Valun network name, such as valun-testnet-1"}
+  },
+  {
+   "name": "size helper field kind has encryption validation",
+   "kind": "private_envelope_chars",
+   "args": {"plaintext_bytes": 0, "network": "valun-testnet-1", "field_kind": []},
+   "error_messages": true,
+   "expect": {"error": "bad_arguments", "message": "field_kind must be description, deliverable_spec or deliverable"}
+  }
+ ]
+}

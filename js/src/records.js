@@ -1011,7 +1011,13 @@ export function validateMandateBody(body) {
     for (const name of ['cap_total', 'call_after_hours', 'honor_within_hours']) mandateInteger(cover[name], `owner_cover.${name}`);
     if (checkedMandateDate(cover.expires_at) < end) throw valueError('owner cover must not expire before the mandate');
   }
-  return JSON.parse(canonical(signedValue(body)));
+  try {
+    return JSON.parse(canonical(signedValue(body)));
+  } catch (error) {
+    // The receipt helper uses RangeError; mandate validation, like Python's, exposes ValueError.
+    if (error instanceof RangeError) throw valueError(error.message);
+    throw error;
+  }
 }
 /** Builder accepts snake_case wire fields, plus flat cap/scope/owner-cover options. */
 export function buildMandateBody(options) {

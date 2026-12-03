@@ -5,6 +5,7 @@
 //   node spec/vectors/parity_runner.mjs FILE...   one JSON array of the answers, case by case (every case without FILEs)
 import fs from 'node:fs';
 import path from 'node:path';
+import {createInterface} from 'node:readline';
 import {fileURLToPath, pathToFileURL} from 'node:url';
 
 const HERE = path.dirname(fileURLToPath(import.meta.url));
@@ -112,22 +113,75 @@ const KINDS = {
   gate,
   // A null limit reaches the client (TypeError there, as in Python); only a missing limit defaults to 300.
   md_code: a => ({text: gh.mdCode(a.text, a.limit === undefined ? 300 : a.limit)}),
+  parse_mandate_envelope: a => v.parseMandateEnvelope(a.value),
+  mandate_offline: a => v.verifyMandateOffline(a.value, a.options ?? {}),
+  mandate_answer_full: a => v.verifyMandateAnswer(a.value, a.options ?? {}),
+  note_receipt: a => v.verifyNoteReceipt(a.value, {nowMs: a.options?.now_ms}),
+  verify_bundle: a => pr.verifyBundle(a.bundle, a.expected_network ?? null, a.now_ms ?? null,
+    {mandateRecordPubkey: a.mandate_record_pubkey ?? null}),
+  verify_bill_bundle: a => pr.verifyBillBundle(a.bundle, a.expected_network ?? null, a.now_ms ?? null),
+  verify_counter_bundle: a => pr.verifyCounterBundle(a.bundle, a.expected_network ?? null, a.now_ms ?? null,
+    {mandateRecordPubkey: a.mandate_record_pubkey ?? null}),
+  private_encrypt: a => v.privateEnvelope.encrypt(a.plaintext, a.secret, a.recipient_pubkey, a.network, a.field_kind,
+    {nonce: a.nonce_hex === undefined ? a.nonce : Uint8Array.from(Buffer.from(a.nonce_hex, 'hex'))}),
+  private_decrypt: a => v.privateEnvelope.decrypt(a.envelope, a.secret, a.network, a.field_kind, a.peer_pubkey,
+    {expectedSender: a.expected_sender ?? null}),
+  private_max: a => v.privateEnvelope.maxPlaintextBytes(a.max_chars, a.network, a.field_kind),
+  private_envelope_chars: a => v.privateEnvelope.envelopeChars(a.plaintext_bytes, a.network, a.field_kind),
+  private_utf8: a => v.privateEnvelope.utf8Length(a.value),
+  private_parse: a => {
+    const parts = v.privateEnvelope.parse(a.envelope);
+    return {...parts, ciphertext: Array.from(parts.ciphertext)};
+  },
+  private_deal: a => v.privateEnvelope.decryptDealFields(a.deal, a.secret, a.my_pubkey, a.network),
+  private_view: a => v.privateEnvelope.plaintextView(a.deal, a.fields),
+  item_claim: a => {
+    const names = a.claimant_names ?? [];
+    const r = gh.claimOfItem(a.item, a.comments, a.truncated ?? false,
+      {githubAuthor: a.github_author ?? null, subject: names.length ? {id: names[0], handle: names[1] ?? null} : null});
+    const {ambiguous_authors, ...claim} = r;
+    return {claim, ambiguous_authors};
+  },
 };
+
+// JSON cannot carry these runtime values. Explicit test-only tags exercise the actual public API domain;
+// they are decoded only inside arguments, never in the documents the verifiers themselves parse.
+function runtimeValue(value) {
+  if (value && typeof value === 'object' && Object.keys(value).length === 1 && Object.hasOwn(value, '$parity')) {
+    const tag = value.$parity;
+    if (tag === 'NaN') return NaN;
+    if (tag === 'Infinity') return Infinity;
+    if (tag === '-Infinity') return -Infinity;
+    if (typeof tag === 'string' && tag.startsWith('Date:')) return new Date(tag.slice(5));
+  }
+  if (Array.isArray(value)) return value.map(runtimeValue);
+  if (value && typeof value === 'object') return Object.fromEntries(Object.entries(value).map(([k, v]) => [k, runtimeValue(v)]));
+  return value;
+}
 
 /** The JavaScript client's answer to case `c` (JSON-able), or {error} when it threw. */
 export async function runCase(c) {
   let out;
   try {
-    out = await KINDS[c.kind](c.args);
+    out = await KINDS[c.kind](runtimeValue(c.args));
   } catch (e) {
-    return err(e);
+    return c.error_messages ? {...err(e), message: e.message} : err(e);
   }
   return JSON.parse(JSON.stringify(out));
 }
 
 if (process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
-  const cases = loadCases(process.argv.slice(2));
-  const out = [];
-  for (const [, c] of cases) out.push(await runCase(c));
-  process.stdout.write(JSON.stringify(out));
+  if (process.argv.includes('--stdin')) {
+    // One JSON array per line, one answer array per line: thousands of cases per batch, one Node process.
+    for await (const line of createInterface({input: process.stdin, crlfDelay: Infinity})) {
+      const out = [];
+      for (const c of JSON.parse(line)) out.push(await runCase(c));
+      process.stdout.write(JSON.stringify(out) + '\n');
+    }
+  } else {
+    const cases = loadCases(process.argv.slice(2));
+    const out = [];
+    for (const [, c] of cases) out.push(await runCase(c));
+    process.stdout.write(JSON.stringify(out));
+  }
 }

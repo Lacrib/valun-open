@@ -1,0 +1,18 @@
+{
+ "about": "A non-object opened-fields result contains no fields to replace, in both private envelope clients.",
+ "cases": [],
+ "adversarial_cases": [
+  {
+   "name": "truthy scalar fields leave the view unchanged",
+   "kind": "private_view",
+   "args": {"deal": {"current": {"terms": {"service": {"description": "valun-private/1:opaque"}}}}, "fields": 1},
+   "expect": {"current": {"terms": {"service": {"description": "valun-private/1:opaque"}}}}
+  },
+  {
+   "name": "truthy array fields leave the view unchanged",
+   "kind": "private_view",
+   "args": {"deal": {"delivery": {"content": "valun-private/1:opaque"}}, "fields": ["opened"]},
+   "expect": {"delivery": {"content": "valun-private/1:opaque"}}
+  }
+ ]
+}
