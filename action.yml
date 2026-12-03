@@ -11,7 +11,7 @@ branding:
 
 inputs:
   mode:
-    description: "gate-pr (default), audit-pr, verify-bundles, or payout-watch"
+    description: "gate-pr (default), audit-pr, verify-bundles, payout-watch, or claim-status"
     required: false
     default: 'gate-pr'
   payee:
@@ -62,6 +62,18 @@ inputs:
     description: "the valun release installed when this action's checkout has no python/src"
     required: false
     default: '0.8.29'
+  sarif-file:
+    description: "audit-pr: write SARIF 2.1.0 to this path (relative to GITHUB_WORKSPACE, no .., no absolute, no symlinks)"
+    required: false
+    default: ''
+  issue-number:
+    description: "claim-status: the issue or pull request number"
+    required: false
+    default: ''
+  claimant:
+    description: "claim-status: the Valun handle or participant ID of the claimant"
+    required: false
+    default: ''
 
 outputs:
   ok:
@@ -85,6 +97,9 @@ outputs:
   summary-json:
     description: "the mode's summary as JSON (no secret in it)"
     value: ${{ steps.valun.outputs.summary-json }}
+  sarif-path:
+    description: "audit-pr: the workspace-relative path of the written SARIF file (empty when sarif-file was not set)"
+    value: ${{ steps.valun.outputs.sarif-path }}
 
 runs:
   using: 'composite'
@@ -121,6 +136,9 @@ runs:
         INPUT_VALUN_PROFILE_JSON: ${{ inputs.valun-profile-json }}
         INPUT_SERVER: ${{ inputs.server }}
         INPUT_GITHUB_TOKEN: ${{ inputs.github-token }}
+        INPUT_SARIF_FILE: ${{ inputs.sarif-file }}
+        INPUT_ISSUE_NUMBER: ${{ inputs.issue-number }}
+        INPUT_CLAIMANT: ${{ inputs.claimant }}
       run: |
         set -euo pipefail
         if [ -d "${GITHUB_ACTION_PATH}/python/src/valun" ]; then

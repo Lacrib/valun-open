@@ -1,6 +1,6 @@
 # Valun GitHub Action
 
-Add a pull-request bond gate, verify portable Valun evidence offline, or advance contributor bounty payouts with `fitzss/valun-open@v0.8.29`.
+Add a pull-request bond gate, audit PR diffs, verify portable Valun evidence offline, check claim status, or advance contributor bounty payouts with `fitzss/valun-open@v0.8.29`.
 
 The examples use **`valun-testnet-1` at https://valun.tech**. Credits and test reserves have **no real-money value**. One Credit is 1,000,000 nanoERG, or 0.001 tERG.
 
@@ -298,13 +298,66 @@ With `post-comment: 'true'`, the action maintains one comment beginning with:
 
 It updates an existing matching comment authored by `github-actions[bot]` or the authenticated account, skips an unchanged body, and creates one when none exists. A comment API HTTP 403 records `comment_status: skipped_readonly_token` without crashing the audit. The findings name a pattern, never the secret itself.
 
+### SARIF output
+
+Set `sarif-file` to write deterministic SARIF 2.1.0 alongside the verdict. Upload it to `github/codeql-action/upload-sarif@v3` for GitHub Code Scanning integration:
+
+```yaml
+      - name: Audit pull request diff and gate
+        id: audit
+        uses: fitzss/valun-open@v0.8.29
+        with:
+          mode: audit-pr
+          post-comment: 'true'
+          sarif-file: 'valun-audit.sarif'
+
+      - name: Upload SARIF
+        if: always() && steps.audit.outputs.sarif-path != ''
+        uses: github/codeql-action/upload-sarif@v3
+        with:
+          sarif_file: ${{ steps.audit.outputs.sarif-path }}
+```
+
+The path is relative to `$GITHUB_WORKSPACE`, without `..`, absolute paths or symlinks. The output `sarif-path` holds the written path (empty when `sarif-file` was not set).
+
+## Mode 5: `claim-status`
+
+Read-only claim status inspection: where a contributor's bounty claim stands on an issue or pull request. Needs no Valun secret and no code checkout. Calls `inspect_claim_status` and emits the stage in `verdict` and the full report in `summary-json`.
+
+```yaml
+name: Valun Claim Status
+
+on:
+  workflow_dispatch:
+    inputs:
+      issue:
+        description: 'Issue number'
+        required: true
+
+permissions:
+  contents: read
+
+jobs:
+  claim-status:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Check claim status
+        id: claim
+        uses: fitzss/valun-open@v0.8.29
+        with:
+          mode: claim-status
+          issue-number: ${{ github.event.inputs.issue }}
+```
+
+The stage names match `valun gh claim-status`: `bill_open_unclaimed`, `claimed_awaiting_offer`, `payout_offered`, `paid_ready_to_present`, `redeemed_at_counter`, `no_bill_or_claim` and others. The full report is in `summary-json`.
+
 ## Inputs reference
 
 Quote boolean and numeric input values as strings in workflow YAML.
 
 | Input | Default | Applies to | Meaning |
 |---|---|---|---|
-| `mode` | `'gate-pr'` | All | Exactly `gate-pr`, `audit-pr`, `verify-bundles` or `payout-watch`. |
+| `mode` | `'gate-pr'` | All | Exactly `gate-pr`, `audit-pr`, `verify-bundles`, `payout-watch` or `claim-status`. |
 | `payee` | Unset | `gate-pr` | Required maintainer Valun handle or `vp_...` participant ID. |
 | `min-bond` | `'0'` | `gate-pr` | Minimum bond in whole Credits. Positive values are converted to Credits × 1,000,000 nanoERG; zero adds no positive minimum. |
 | `post-comment` | `'false'` | `gate-pr`, `audit-pr`, `payout-watch` | `'true'` enables the sticky gate comment, the sticky audit comment, or payout transition comments. |
@@ -315,6 +368,9 @@ Quote boolean and numeric input values as strings in workflow YAML.
 | `valun-profile-json` | Unset | `payout-watch` | Required secret containing the maintainer’s `default.json` profile as JSON or base64-encoded JSON. Never echo it. |
 | `server` | `'https://valun.tech'` | Online modes | Valun server URL. HTTPS is required; local tests may use `http://127.0.0.1:PORT`. |
 | `github-token` | `${{ github.token }}` | GitHub API operations | Token for API reads and optional comments. Its permissions come from the calling workflow. |
+| `sarif-file` | Unset | `audit-pr` | Relative path inside `$GITHUB_WORKSPACE` for SARIF 2.1.0 output. Refuses `..`, absolute paths and symlinks. |
+| `issue-number` | Unset | `claim-status` | Required issue or pull request number. |
+| `claimant` | Unset | `claim-status` | Optional Valun handle or participant ID. |
 | `valun-version` | Numeric version in `valun==0.8.29` | Package-install fallback | Package version installed if the action’s bundled Python source is unavailable. Leave the default when using the pinned action. |
 
 ## Outputs reference
@@ -329,6 +385,7 @@ GitHub Actions exposes outputs as strings. Mode-specific fields are meaningful w
 | `bond-id` | Bond deal or presentment identifier reported by the PR gate, when present. |
 | `claim` | Claim marker value when available. Parsed claim text alone does not authorize a payout. |
 | `verified-count` | Number of files successfully verified by `verify-bundles`. |
+| `sarif-path` | Workspace-relative path of the written SARIF file (empty when `sarif-file` was not set). |
 | `summary-json` | Structured JSON report for the selected mode, including its detailed results. |
 
 For a step with `id: verify`, the count is available as `${{ steps.verify.outputs['verified-count'] }}`. Pass outputs through `env:` before consuming them in scripts; keep them out of shell command interpolation.

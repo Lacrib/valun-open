@@ -2206,6 +2206,8 @@ def cmd_doctor(args):
     a new profile), and so is a profile of the retired pilot network whose server serves another network now (fix inbox
     #30: join that one in a new profile, or use the profile 'testnet' that is on it); neither is checked further. The
     agent is not checked against a server that cannot be reached."""
+    if getattr(args, 'dir', None) is not None or getattr(args, 'repo', None) is not None:
+        return _gh_doctor(args)
     name = _profile(args)
     ok, problems, alerts = [], [], []
     ok.append(f'Valun {__version__}, Python {sys.version.split()[0]} on {sys.platform}; profiles in {home_dir()}')
@@ -5713,6 +5715,12 @@ def _add_wave33(sub):
     gs = g.add_subparsers(dest='action', required=True, parser_class=_CommandParser)
     _add_hunt(gs.add_parser('hunt', help='find ranked, verified open GitBills; no profile needed',
                            server_help='the public bounty server (default: https://valun.tech)'))
+    gdr = gs.add_parser('doctor', help='cold repository readiness check (no profile required)',
+                         server_help='the Valun server (default: https://valun.tech)')
+    gdr.add_argument('--dir', default=None, metavar='DIR', help='local repository directory')
+    gdr.add_argument('--repo', default=None, metavar='OWNER/REPO', help='GitHub owner/repo')
+    gdr.add_argument('--now-ms', type=int, default=None, metavar='N', help='pin the clock (milliseconds since epoch)')
+    gdr.add_argument('--json', action='store_true')
     gb = gs.add_parser('bounty', help='sign and post a bounty bill for a GitHub issue (and comment it there)')
     gb.add_argument('--repo', required=True, metavar='OWNER/REPO')
     gb.add_argument('--issue', type=int, required=True, metavar='N')
@@ -5829,6 +5837,10 @@ def _add_wave33(sub):
     gd.add_argument('--min-bond', default='0', metavar='CREDITS',
                     help="the least bond the gate accepts, in Credits (default 0: any bond); a bond line is checked "
                          "with this profile's client once it is joined, as gate-pr checks it")
+    gd.add_argument('--format', default=None, choices=['text', 'json', 'sarif', 'junit', 'github'],
+                    help='output format (default: json with --json, else text)')
+    gd.add_argument('-o', '--output', default=None, metavar='FILE',
+                    help='write formatted output to FILE (refusing symlinks and directory traversal)')
     gd.add_argument('--json', action='store_true')
     hz = sub.add_parser('harness', help='the sandboxed verification harness (valun-harness/1)')
     hzs = hz.add_subparsers(dest='action', required=True, parser_class=_CommandParser)
@@ -6993,7 +7005,35 @@ def _print_bill_verify(view, chk, online, key_ok):
 def cmd_gh(args):
     return {'bounty': _gh_bounty, 'award': _gh_award, 'gate-pr': _gh_gate, 'payout-claim': _gh_payout,
             'payout-watch': _gh_payout_watch, 'accept-payout': _gh_accept_payout, 'init': _gh_init,
-            'claim-status': _gh_claim_status, 'audit-pr': _gh_audit_pr, 'hunt': cmd_hunt}[args.action](args)
+            'claim-status': _gh_claim_status, 'audit-pr': _gh_audit_pr, 'hunt': cmd_hunt,
+            'doctor': _gh_doctor}[args.action](args)
+
+
+def _gh_doctor(args):
+    """valun gh doctor: cold repository readiness check (gh_doctor.doctor_repository). No profile needed."""
+    from . import gh_doctor as vdr
+    kwargs = {}
+    if getattr(args, 'dir', None) is not None:
+        kwargs['dir'] = args.dir
+    if getattr(args, 'repo', None) is not None:
+        kwargs['repo'] = args.repo
+    server = getattr(args, 'server', None) or os.environ.get('VALUN_SERVER') or 'https://valun.tech'
+    kwargs['server'] = server
+    if getattr(args, 'now_ms', None) is not None:
+        kwargs['now_ms'] = args.now_ms
+    if 'dir' not in kwargs and 'repo' not in kwargs:
+        kwargs['dir'] = os.getcwd()
+    report = vdr.doctor_repository(**kwargs)
+    if getattr(args, 'json', False):
+        print(vdr.report_json(report))
+    else:
+        print(_terminal_text(f"Repository: {report.get('repo') or '(unknown)'} · Grade: {report['grade']}", 200))
+        for check in report.get('checks', []):
+            status = check['status'].upper()
+            print(_terminal_text(f"[{status}] {check['id']}: {check['detail']}", 200))
+        for cmd in report.get('next_commands', []):
+            print(_terminal_text(f"Next: {cmd}", 300))
+    return 0 if report['grade'] == 'ready' else 1
 
 
 def cmd_hunt(args):
@@ -7547,10 +7587,36 @@ def _gh_audit_pr(args):
         return fail(e.code, str(e))
     except BadServer as e:
         return fail('bad_server', str(e))
-    if args.json:
-        print(_json_text(report, indent=1))
-    else:
+    from . import audit_formats as vaf
+    fmt = getattr(args, 'format', None)
+    if fmt is None:
+        fmt = 'json' if args.json else 'text'
+    formatted = None
+    if fmt == 'text':
         _print_pr_audit(report, joined)
+    elif fmt == 'json':
+        formatted = _json_text(report, indent=1)
+        print(formatted)
+    elif fmt == 'sarif':
+        formatted = json.dumps(vaf.to_sarif(report, workspace_root=os.getcwd()), indent=2, sort_keys=True)
+        print(formatted)
+    elif fmt == 'junit':
+        formatted = vaf.to_junit_xml(report, workspace_root=os.getcwd())
+        print(formatted, end='')
+    elif fmt == 'github':
+        formatted = json.dumps(vaf.to_github_annotations(report, workspace_root=os.getcwd()), sort_keys=True)
+        print(formatted)
+    out_path = getattr(args, 'output', None)
+    if out_path is not None and formatted is not None:
+        parts = out_path.replace('\\', '/').split('/')
+        if os.path.isabs(out_path) or any(p == '..' for p in parts):
+            print('valun gh audit-pr: --output path must be relative without ..')
+            return 2
+        if os.path.islink(out_path) or (hasattr(os.path, 'isjunction') and os.path.isjunction(out_path)):
+            print('valun gh audit-pr: --output refuses symbolic links')
+            return 2
+        with open(out_path, 'w', encoding='utf-8') as f:
+            f.write(formatted if formatted.endswith('\n') else formatted + '\n')
     return 0 if report['verdict'] == 'clean' else 1
 
 
@@ -7832,6 +7898,12 @@ def main(argv=None):
     d = sub.add_parser('doctor', help='checks with a fix for each problem')
     d.add_argument('--verify-skill', action='store_true',
                    help="also fetch the server's skill.md and check it against the SHA-256 this release pins")
+    d.add_argument('--dir', default=None, metavar='DIR',
+                   help='cold repository readiness check for this directory (no profile needed)')
+    d.add_argument('--repo', default=None, metavar='OWNER/REPO',
+                   help='cold repository readiness check for this GitHub repo (no profile needed)')
+    d.add_argument('--now-ms', type=int, default=None, metavar='N')
+    d.add_argument('--json', action='store_true')
     c = sub.add_parser('config', help='change a setting')
     c.add_argument('key', choices=['approvals', 'server', 'check_link_hosts', 'brief_status']
                    + [f'consents.{k}' for k in va.CONSENT_POLICY_KEYS] + ['consent_loop', 'receipt_disclosure'])

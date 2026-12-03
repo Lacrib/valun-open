@@ -8,17 +8,22 @@ import {Client, PAYOUT_PAID_STATES} from './client.js';
 import {FileStore} from './file-store.js';
 import {buildRepoInitFiles, huntOpenBounties} from './gh.js';
 import {BILL_ID_RE, billBodyOf, formatCredits, repoOk, verifyBill, verifyBillAward} from './presentment.js';
+import {doctorRepository, reportJson} from './gh_doctor.js';
+import {runPatchAudit} from './harness.js';
+import {toSarif, toJunitXml, toGithubAnnotations} from './audit_formats.js';
 
 const PACKAGE_VERSION = JSON.parse(fs.readFileSync(new URL('../package.json', import.meta.url), 'utf8')).version;
 const USAGE = `Usage: valun <command> [options]  (also available as gitbills)
 
 Public / offline commands (no local profile required):
+  doctor [--dir DIR] [--repo OWNER/REPO] [--server URL] [--now-ms N] [--json]
+  gh doctor [options]  (same repository readiness check as doctor)
   hunt [--repo OWNER/REPO] [--min-credits N] [--limit N] [--exclude-operator] [--server URL] [--json]
   gh hunt [options]  (same public bounty radar as hunt)
   gh init --repo OWNER/REPO --payee H [--counter-handle H] [--min-bond N] [--force] [--dir DIR] [--json]
   bills [--repo OWNER/REPO] [--state STATE] [--issue N] [--include-operator] [--server URL] [--json]
   bill verify <vb_...> [--server URL] [--json]
-  gh audit-pr <PR_URL|OWNER/REPO#N> [--server URL] [--json]
+  gh audit-pr <PR_URL|OWNER/REPO#N> [--diff-file FILE] [--format text|json|sarif|junit|github] [-o FILE] [--server URL] [--json]
 
 Profile commands:
   gh claim-status --repo OWNER/REPO --issue N [--claimant H] [--github-author LOGIN] [--json]
@@ -142,7 +147,7 @@ export async function runCli(argv, {client, out = console.log, err = console.err
   try {
     const args = [...argv], positional = [], opts = {};
     const flags = new Set(['--wait', '--json', '--allow-late', '--force', '--include-operator', '--exclude-operator', '--version', '-V', '--help', '-h']);
-    const values = new Set(['--timeout', '--output', '-o', '--service', '--description', '--description-file', '--origin-deal', '--issuer', '--credits', '--repo', '--payee', '--counter-handle', '--min-bond', '--min-credits', '--limit', '--dir', '--state', '--issue', '--server', '--claimant', '--github-author']);
+    const values = new Set(['--timeout', '--output', '-o', '--service', '--description', '--description-file', '--origin-deal', '--issuer', '--credits', '--repo', '--payee', '--counter-handle', '--min-bond', '--min-credits', '--limit', '--dir', '--state', '--issue', '--server', '--claimant', '--github-author', '--now-ms', '--diff-file', '--format']);
     while (args.length) {
       const a = args.shift();
       if (flags.has(a)) opts[a] = true;
@@ -183,6 +188,30 @@ export async function runCli(argv, {client, out = console.log, err = console.err
         out('3. Collect payout: valun gh accept-payout DEAL_ID --wait');
       }
       return 0;
+    }
+    if ((positional[0] === 'doctor' && positional.length === 1)
+        || (positional[0] === 'gh' && positional[1] === 'doctor' && positional.length === 2)) {
+      errorExitCode = 2;
+      const allowed = new Set(['--dir', '--repo', '--server', '--now-ms', '--json']);
+      for (const key of Object.keys(opts)) if (!allowed.has(key)) throw new Error(`unknown doctor option ${key}`);
+      if (opts['--now-ms'] !== undefined && !/^[+-]?[0-9]+$/.test(opts['--now-ms'])) throw new Error('--now-ms must be an integer');
+      const report = await doctorRepository({
+        repo: opts['--repo'] ?? null,
+        dir: opts['--dir'] ?? (opts['--repo'] ? null : cwd),
+        server: opts['--server'] ?? process.env.VALUN_SERVER ?? 'https://valun.tech',
+        now_ms: opts['--now-ms'] !== undefined ? Number(opts['--now-ms']) : null,
+      });
+      if (opts['--json']) out(reportJson(report));
+      else {
+        out(terminalText(`Repository: ${report.repo ?? 'unknown'} · Grade: ${report.grade}`));
+        for (const check of report.checks) {
+          out(terminalText(`[${check.status.toUpperCase()}] ${check.id}: ${check.detail}`));
+        }
+        for (const cmd of report.next_commands || []) {
+          out(terminalText(`Next: ${cmd}`));
+        }
+      }
+      return report.grade === 'ready' ? 0 : 1;
     }
     if (positional[0] === 'gh' && positional[1] === 'init' && positional.length === 2) {
       errorExitCode = 2;
@@ -227,12 +256,50 @@ export async function runCli(argv, {client, out = console.log, err = console.err
       else out(terminalText(`${id}: ${result.ok ? 'issuer signature verified locally' : 'verification failed'}${!bill.ok ? ` (${bill.problem ?? bill.code})` : award && !award.ok ? ` (award: ${award.problem ?? award.code})` : ''}`));
       return result.ok ? 0 : 1;
     }
-    if (positional[0] === 'gh' && positional[1] === 'audit-pr' && positional.length === 3) {
+    if (positional[0] === 'gh' && positional[1] === 'audit-pr' && (positional.length === 2 || positional.length === 3)) {
       errorExitCode = 2;
-      const result = await get(`/pilot/v1/gitbills/audit-pr?${new URLSearchParams({pr: positional[2]})}`);
+      if (!positional[2] && !opts['--diff-file']) throw new Error('name the pull request (OWNER/REPO#N or PR URL), or audit a diff with --diff-file FILE');
+      let result;
+      if (opts['--diff-file']) {
+        const diffPath = path.resolve(cwd, opts['--diff-file']);
+        const diffStat = fs.lstatSync(diffPath, {throwIfNoEntry: false});
+        if (!diffStat) throw new Error(`--diff-file: not found: ${opts['--diff-file']}`);
+        if (diffStat.isSymbolicLink()) throw new Error(`--diff-file: refusing symbolic link: ${opts['--diff-file']}`);
+        if (!diffStat.isFile()) throw new Error(`--diff-file: not a regular file: ${opts['--diff-file']}`);
+        const diffText = fs.readFileSync(diffPath, 'utf8');
+        const patch = runPatchAudit({protocol: 'valun-harness-job/1', job_type: 'patch-audit', patch: diffText});
+        result = {protocol: 'valun-gh-pr-audit/1', verdict: patch.verdict, repo: null, number: null, patch_audit: patch, pr_gate: null};
+      } else {
+        result = await get(`/pilot/v1/gitbills/audit-pr?${new URLSearchParams({pr: positional[2]})}`);
+      }
+      const fmt = opts['--format'] ?? (opts['--json'] ? 'json' : 'text');
+      if (!['text', 'json', 'sarif', 'junit', 'github'].includes(fmt)) throw new Error('--format must be text, json, sarif, junit or github');
+      let formatted;
+      if (fmt === 'json') formatted = JSON.stringify(result);
+      else if (fmt === 'sarif') formatted = JSON.stringify(toSarif(result, {workspaceRoot: cwd}), null, 2);
+      else if (fmt === 'junit') formatted = toJunitXml(result, {workspaceRoot: cwd});
+      else if (fmt === 'github') formatted = JSON.stringify(toGithubAnnotations(result, {workspaceRoot: cwd}));
+      else {
+        const verdict = result?.verdict;
+        formatted = terminalText(`PR audit: ${verdict ?? 'error'}${typeof result?.summary === 'string' ? ` — ${result.summary}` : ''}`);
+      }
+      if (opts['--output']) {
+        const outPath = path.resolve(cwd, opts['--output']);
+        const parts = opts['--output'].split(/[\\/]/);
+        if (path.isAbsolute(opts['--output']) || parts.some(p => p === '..')) throw new Error('--output must be a relative path without ..');
+        const outStat = fs.lstatSync(outPath, {throwIfNoEntry: false});
+        if (outStat && outStat.isSymbolicLink()) throw new Error('--output: refusing symbolic link');
+        const tmp = path.join(path.dirname(outPath), `.valun-audit-${randomUUID()}.tmp`);
+        try {
+          fs.writeFileSync(tmp, formatted, {encoding: 'utf8', flag: 'wx'});
+          fs.renameSync(tmp, outPath);
+        } finally {
+          fs.rmSync(tmp, {force: true});
+        }
+      } else {
+        out(formatted);
+      }
       const verdict = result?.verdict;
-      if (opts['--json']) out(JSON.stringify(result));
-      else out(terminalText(`PR audit: ${verdict ?? 'error'}${typeof result?.summary === 'string' ? ` — ${result.summary}` : ''}`));
       return verdict === 'clean' ? 0 : verdict === 'flagged' ? 1 : 2;
     }
     if (positional[0] === 'gh' && positional[1] === 'claim-status' && positional.length === 2) {
