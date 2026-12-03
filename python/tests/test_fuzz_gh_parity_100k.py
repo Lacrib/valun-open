@@ -108,7 +108,10 @@ def python_result(c):
         elif op == 'gate_markdown':
             value = gh.render_pr_gate_markdown(c['report'], c['pin'])
         elif op == 'init':
-            value = gh.build_repo_init_files(c['repo'], c['payee'], min_bond_credits=c['min_bond'],
+            mb = c['min_bond']
+            if isinstance(mb, float) and mb.is_integer():
+                mb = int(mb)  # JSON.parse on the Node transport has one IEEE-754 Number type (1.0 === 1)
+            value = gh.build_repo_init_files(c['repo'], c['payee'], min_bond_credits=mb,
                                              counter_handle=c['counter'], client_pin=c['pin'])
         else:
             raise AssertionError(f'unknown operation: {op}')

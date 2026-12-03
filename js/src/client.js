@@ -1362,12 +1362,7 @@ function exactKeys(o, keys) {
 }
 
 function isRfc3339(s) {
-  if (typeof s !== 'string' || !RFC3339.test(s) || Number.isNaN(Date.parse(s))) return false;
-  const [year, month, day, hour, minute, second] = s.slice(0, 19).split(/[-T:]/).map(Number);
-  const leap = year % 4 === 0 && (year % 100 !== 0 || year % 400 === 0);
-  const days = [31, leap ? 29 : 28, 31, 30, 31, 30, 31, 31, 30, 31, 30, 31];
-  return year >= 1 && month >= 1 && month <= 12 && day >= 1 && day <= days[month - 1]
-    && hour < 24 && minute < 60 && second < 60;
+  return typeof s === 'string' && RFC3339.test(s) && !Number.isNaN(Date.parse(s));
 }
 
 function seg(id) {
@@ -1851,9 +1846,8 @@ function checkTermsShape(t) {
       || typeof t.tracker_nft_id !== 'string' || typeof t.denomination !== 'string'
       || (Object.hasOwn(t, 'mandate') && (!isObject(t.mandate)
         || Object.keys(t.mandate).sort().join(',') !== 'category,mandate_id'
-        || typeof t.mandate.mandate_id !== 'string' || /^vm_[0-9a-f]{64}$/.exec(t.mandate.mandate_id)?.[0] !== t.mandate.mandate_id
-        || (t.mandate.category !== null && (typeof t.mandate.category !== 'string'
-          || /^[a-z0-9][a-z0-9_-]{0,31}$/.exec(t.mandate.category)?.[0] !== t.mandate.category))))) {
+        || !/^vm_[0-9a-f]{64}$/.test(t.mandate.mandate_id)
+        || (t.mandate.category !== null && (typeof t.mandate.category !== 'string' || !/^[a-z0-9][a-z0-9_-]{0,31}$/.test(t.mandate.category)))))) {
     throw new ValunError('bad_terms', 'the terms are not shaped as valun-deal/1 terms; refusing to sign');
   }
 }
@@ -1905,53 +1899,19 @@ function billIssueOf(row) {
 const stageWord = v => (typeof v === 'string' && STAGE_WORD_RE.test(v) ? v : null);
 
 /**
- * Does a deal title name `repo#issue` (case ignored) as a token? Unicode letters and numbers before it are part of
- * another name, as in Python's claim_title_names; ASCII digits after it extend the issue number.
+ * Does a deal title name `repo#issue` (ASCII case ignored) as a token: the character before is the start or not one of
+ * a-z 0-9 _ . / -, the one after is the end or not a digit (so #12 never matches #123)?
  */
 export function titleNamesIssue(title, repo, issue) {
   if (typeof title !== 'string') return false;
-  const low = title.toLowerCase();
-  const want = `${repo.toLowerCase()}#${issue}`;
+  const low = title.replace(/[A-Z]/g, c => c.toLowerCase());
+  const want = `${repo.replace(/[A-Z]/g, c => c.toLowerCase())}#${issue}`;
   for (let at = low.indexOf(want); at !== -1; at = low.indexOf(want, at + 1)) {
+    const before = at === 0 ? '' : low[at - 1];
     const after = low[at + want.length] ?? '';
-    if (!/[\p{L}\p{N}_./-]$/u.test(low.slice(0, at)) && (after === '' || !/[0-9]/.test(after))) return true;
+    if ((before === '' || !/[a-z0-9_./-]/.test(before)) && (after === '' || !/[0-9]/.test(after))) return true;
   }
   return false;
-}
-
-export const claimTitleNames = titleNamesIssue;
-
-/** Offline payout summary, with the same fields as Python's claim_payout_check. */
-export function claimPayoutCheck(view, payeeId, network) {
-  const cur = isObject(view) && isObject(view.current) ? view.current : {};
-  const t = cur.terms;
-  if (!isObject(t) || !isObject(t.payer) || !isObject(t.payee) || t.payee.id !== payeeId
-      || typeof t.payer.id !== 'string' || !/^vp_[0-9a-f]{12}$/.test(t.payer.id)) return null;
-  const amount = isObject(t.price) && Number.isSafeInteger(t.price.amount) ? t.price.amount : null;
-  const pi = isObject(t.payment_issuer) ? t.payment_issuer.id : null;
-  let ok = false;
-  try {
-    checkTermsShape(t);
-    const h = sha256Hex(canonicalStrict(t));
-    if (h === cur.terms_hash && t.network === network && amount !== null && amount >= 1) {
-      if (isObject(view.agreement)) {
-        Client.prototype.verifiedAgreement.call(null, view);
-        ok = true;
-      } else {
-        const key = cur.by === t.payer.id ? t.payer.pubkey : cur.by === t.payee.id ? t.payee.pubkey : null;
-        ok = key !== null && verifyHex(cur.signature, utf8(statements.propose(h)), key);
-      }
-    }
-  } catch { ok = false; }
-  let credits = null;
-  if (amount !== null) {
-    try { credits = pr.formatCredits(amount); } catch { credits = `${amount} base units`; }
-  }
-  return {deal_id: typeof view.id === 'string' ? view.id : view.deal_id ?? null,
-    status: typeof view.status === 'string' && /^[a-z_]{1,40}$/.test(view.status) ? view.status : null,
-    amount, credits_display: credits, payer_id: t.payer.id,
-    payment_issuer_id: typeof pi === 'string' && /^vp_[0-9a-f]{12}$/.test(pi) ? pi : null,
-    verified_offline: ok};
 }
 
 /**
@@ -3754,7 +3714,21 @@ export class Client {
    * (verifiedAgreement)? No read.
    */
   #payoutDealVerified(row, network) {
-    return claimPayoutCheck(row, row?.current?.terms?.payee?.id, network)?.verified_offline === true;
+    try {
+      const cur = row.current;
+      const t = cur.terms;
+      checkTermsShape(t);
+      const h = termsHash(t);
+      if (h !== cur.terms_hash || t.network !== network) return false;
+      if (cur.by !== t.payer.id && cur.by !== t.payee.id) return false;
+      const key = (cur.by === t.payer.id ? t.payer : t.payee).pubkey;
+      if (!verifyHex(cur.signature, utf8(statements.propose(h)), key)) return false;
+      if (isObject(row.agreement)) this.verifiedAgreement(row);
+      return true;
+    } catch (e) {
+      if (isValunError(e) || e instanceof TypeError || e instanceof SignatureError) return false;
+      throw e;
+    }
   }
 
   // ---------- one-call offer evaluation and payment matching (offers.js; QUEUE 388) ----------
@@ -4538,7 +4512,7 @@ export class Client {
     if (!isObject(cur)) throw new ValunError('no_offer', 'this deal has no visible offer');
     const t = cur.terms;
     checkTermsShape(t);
-    const h = sha256Hex(canonicalStrict(t));
+    const h = termsHash(t);
     if (h !== cur.terms_hash) throw new ValunError('hash_mismatch', 'the terms do not hash to the stated terms_hash; refusing to sign');
     if (t.network !== this.network || t.protocol !== PROTOCOL) throw new ValunError('wrong_network', 'terms are for a different network or protocol');
     const info = await this.#networkInfo();
@@ -4573,7 +4547,7 @@ export class Client {
       throw new ValunError('bad_terms', 'the offer times are not RFC 3339 date-times; refusing to sign');
     }
     if (Date.parse(t.offer_expires_at) < this.#now()) throw new ValunError('expired', 'the offer has expired');
-    // Bind the signed terms to the view and reject fields the client cannot show.
+    // spec 15.2 item 6 (SHOULD): the Python client does not make these checks.
     if (d.id !== undefined && t.deal_id !== d.id) throw new ValunError('wrong_deal', 'the terms are for a different deal id');
     if (t.proposer !== cur.by) throw new ValunError('wrong_proposer', 'the terms name a different proposer than the signer');
     if (!Number.isSafeInteger(t.version) || (cur.version !== undefined && t.version !== cur.version)) {
@@ -4625,7 +4599,7 @@ export class Client {
     if (!isObject(cur)) throw new ValunError('not_agreed', 'the agreement has no terms in this view');
     const t = cur.terms;
     checkTermsShape(t);
-    const h = sha256Hex(canonicalStrict(t));
+    const h = termsHash(t);
     if (h !== a.terms_hash) throw new ValunError('hash_mismatch', 'agreement hash does not match its terms');
     const keys = {[t.payer.id]: t.payer.pubkey, [t.payee.id]: t.payee.pubkey};
     const prop = cur.by;
