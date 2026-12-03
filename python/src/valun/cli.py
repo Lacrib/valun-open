@@ -5721,6 +5721,13 @@ def _add_wave33(sub):
     gdr.add_argument('--repo', default=None, metavar='OWNER/REPO', help='GitHub owner/repo')
     gdr.add_argument('--now-ms', type=int, default=None, metavar='N', help='pin the clock (milliseconds since epoch)')
     gdr.add_argument('--json', action='store_true')
+    for sp in (gs.add_parser('scout', help='scan a repository for differential-fuzzing targets & Scout referral links (no profile required)'),
+               sub.add_parser('scout', help='scan a repository for differential-fuzzing targets & Scout referral links (no profile required)')):
+        sp.add_argument('--dir', default=None, metavar='DIR', help='local repository directory')
+        sp.add_argument('--repo', default=None, metavar='OWNER/REPO', help='GitHub owner/repo')
+        sp.add_argument('--ref', default=None, metavar='HANDLE', help='Scout contributor handle for ?ref= referral links')
+        sp.add_argument('--base-url', default=None, metavar='URL', help='GitBills base URL (default: https://gitbills.com)')
+        sp.add_argument('--json', action='store_true')
     gb = gs.add_parser('bounty', help='sign and post a bounty bill for a GitHub issue (and comment it there)')
     gb.add_argument('--repo', required=True, metavar='OWNER/REPO')
     gb.add_argument('--issue', type=int, required=True, metavar='N')
@@ -7006,7 +7013,43 @@ def cmd_gh(args):
     return {'bounty': _gh_bounty, 'award': _gh_award, 'gate-pr': _gh_gate, 'payout-claim': _gh_payout,
             'payout-watch': _gh_payout_watch, 'accept-payout': _gh_accept_payout, 'init': _gh_init,
             'claim-status': _gh_claim_status, 'audit-pr': _gh_audit_pr, 'hunt': cmd_hunt,
-            'doctor': _gh_doctor}[args.action](args)
+            'doctor': _gh_doctor, 'scout': cmd_scout}[args.action](args)
+
+
+def cmd_scout(args):
+    """valun scout / valun gh scout: cold target & differential-fuzzing scanner (gh_scout.scout_repository)."""
+    from . import gh_scout as vsc
+    kwargs = {}
+    if getattr(args, 'dir', None) is not None:
+        kwargs['dir'] = args.dir
+    if getattr(args, 'repo', None) is not None:
+        kwargs['repo'] = args.repo
+    if getattr(args, 'ref', None) is not None:
+        kwargs['scout_handle'] = args.ref
+    if getattr(args, 'base_url', None) is not None:
+        kwargs['base_url'] = args.base_url
+    if 'dir' not in kwargs and 'repo' not in kwargs:
+        kwargs['dir'] = os.getcwd()
+    try:
+        report = vsc.scout_repository(**kwargs)
+    except ValueError as error:
+        code = getattr(error, 'code', 'read_failed')
+        print(f'valun scout: {code}', file=sys.stderr)
+        return 2 if code == 'bad_arguments' else 1
+    if getattr(args, 'json', False):
+        print(vsc.report_json(report))
+    else:
+        print(_terminal_text(
+            f"Scout target: {report.get('repo') or '(local)'} · Tier: {report['tier']} "
+            f"(fit score {report['fit_score']}/100, {report['files_scanned']} files)", 200))
+        for i, b in enumerate(report.get('recommended_bounties', []), 1):
+            print(_terminal_text(f"[{i}] {b['recommended_credits']} Credits · {b['title']} ({b['id']})", 200))
+        ref_info = report.get('scout_referral') or {}
+        if ref_info.get('launch_url'):
+            print(_terminal_text(f"Scout launch URL: {ref_info['launch_url']}", 300))
+        if ref_info.get('audit_url_template'):
+            print(_terminal_text(f"PR audit link: {ref_info['audit_url_template']}", 300))
+    return 0
 
 
 def _gh_doctor(args):
@@ -8119,7 +8162,7 @@ def main(argv=None):
                 'forum': cmd_forum, 'permissions': cmd_permissions, 'verify-skill': cmd_verify_skill, 'key': cmd_key,
                 'market': cmd_market, 'counter': cmd_counter, 'present': cmd_present, 'protest': cmd_protest,
                 'accept-presentment': cmd_accept_presentment, 'bill': cmd_bill, 'gh': cmd_gh,
-                'harness': cmd_harness, 'hunt': cmd_hunt}[args.cmd](args)
+                'harness': cmd_harness, 'hunt': cmd_hunt, 'scout': cmd_scout}[args.cmd](args)
     except ProfileUnreadable as e:      # doctor and status say it themselves; stderr: stdout carries `valun mcp`'s JSON
         print(f'valun {args.cmd}: {_unreadable_text(args, e)}', file=sys.stderr)
         return 1

@@ -9,6 +9,7 @@ import {FileStore} from './file-store.js';
 import {buildRepoInitFiles, huntOpenBounties} from './gh.js';
 import {BILL_ID_RE, billBodyOf, formatCredits, repoOk, verifyBill, verifyBillAward} from './presentment.js';
 import {doctorRepository, reportJson} from './gh_doctor.js';
+import {scoutRepository, reportJson as scoutReportJson} from './gh_scout.js';
 import {runPatchAudit} from './harness.js';
 import {toSarif, toJunitXml, toGithubAnnotations} from './audit_formats.js';
 
@@ -18,6 +19,8 @@ const USAGE = `Usage: valun <command> [options]  (also available as gitbills)
 Public / offline commands (no local profile required):
   doctor [--dir DIR] [--repo OWNER/REPO] [--server URL] [--now-ms N] [--json]
   gh doctor [options]  (same repository readiness check as doctor)
+  scout [--dir DIR] [--repo OWNER/REPO] [--ref HANDLE] [--base-url URL] [--json]
+  gh scout [options]   (scan repository for differential-fuzzing targets & Scout referral links)
   hunt [--repo OWNER/REPO] [--min-credits N] [--limit N] [--exclude-operator] [--server URL] [--json]
   gh hunt [options]  (same public bounty radar as hunt)
   gh init --repo OWNER/REPO --payee H [--counter-handle H] [--min-bond N] [--force] [--dir DIR] [--json]
@@ -147,7 +150,7 @@ export async function runCli(argv, {client, out = console.log, err = console.err
   try {
     const args = [...argv], positional = [], opts = {};
     const flags = new Set(['--wait', '--json', '--allow-late', '--force', '--include-operator', '--exclude-operator', '--version', '-V', '--help', '-h']);
-    const values = new Set(['--timeout', '--output', '-o', '--service', '--description', '--description-file', '--origin-deal', '--issuer', '--credits', '--repo', '--payee', '--counter-handle', '--min-bond', '--min-credits', '--limit', '--dir', '--state', '--issue', '--server', '--claimant', '--github-author', '--now-ms', '--diff-file', '--format']);
+    const values = new Set(['--timeout', '--output', '-o', '--service', '--description', '--description-file', '--origin-deal', '--issuer', '--credits', '--repo', '--payee', '--counter-handle', '--min-bond', '--min-credits', '--limit', '--dir', '--state', '--issue', '--server', '--claimant', '--github-author', '--now-ms', '--diff-file', '--format', '--ref', '--base-url']);
     while (args.length) {
       const a = args.shift();
       if (flags.has(a)) opts[a] = true;
@@ -212,6 +215,35 @@ export async function runCli(argv, {client, out = console.log, err = console.err
         }
       }
       return report.grade === 'ready' ? 0 : 1;
+    }
+    if ((positional[0] === 'scout' && positional.length === 1)
+        || (positional[0] === 'gh' && positional[1] === 'scout' && positional.length === 2)) {
+      errorExitCode = 2;
+      const allowed = new Set(['--dir', '--repo', '--ref', '--base-url', '--json']);
+      for (const key of Object.keys(opts)) if (!allowed.has(key)) throw new Error(`unknown scout option ${key}`);
+      let report;
+      try {
+        report = await scoutRepository({
+          repo: opts['--repo'] ?? undefined,
+          dir: opts['--dir'] ?? (opts['--repo'] ? undefined : cwd),
+          scoutHandle: opts['--ref'] ?? undefined,
+          baseUrl: opts['--base-url'] ?? undefined,
+          fetchImpl,
+        });
+      } catch (e) {
+        errorExitCode = e?.code === 'bad_arguments' ? 2 : 1;
+        throw e;
+      }
+      if (opts['--json']) out(scoutReportJson(report));
+      else {
+        out(terminalText(`Scout target: ${report.repo ?? '(local)'} · Tier: ${report.tier} (fit score ${report.fit_score}/100, ${report.files_scanned} files)`));
+        for (const [i, b] of (report.recommended_bounties || []).entries()) {
+          out(terminalText(`[${i + 1}] ${b.recommended_credits} Credits · ${b.title} (${b.id})`));
+        }
+        if (report.scout_referral?.launch_url) out(terminalText(`Scout launch URL: ${report.scout_referral.launch_url}`));
+        if (report.scout_referral?.audit_url_template) out(terminalText(`PR audit link: ${report.scout_referral.audit_url_template}`));
+      }
+      return 0;
     }
     if (positional[0] === 'gh' && positional[1] === 'init' && positional.length === 2) {
       errorExitCode = 2;

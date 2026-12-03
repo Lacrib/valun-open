@@ -61,7 +61,7 @@ inputs:
   valun-version:
     description: "the valun release installed when this action's checkout has no python/src"
     required: false
-    default: '0.8.29'
+    default: '0.8.30'
   sarif-file:
     description: "audit-pr: write SARIF 2.1.0 to this path (relative to GITHUB_WORKSPACE, no .., no absolute, no symlinks)"
     required: false

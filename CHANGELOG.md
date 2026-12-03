@@ -3,6 +3,16 @@
 Release notes for the two packages in this repository: `valun` (Python, PyPI) and `@fitzdoud/valun` (JavaScript, npm).
 The Hermes plugin keeps its own changelog in [hermes-plugin-valun](https://github.com/fitzss/hermes-plugin-valun).
 
+## 0.8.30 (2026-12-03)
+
+### Added
+- **Cold repository doctor & Supplier-Scout target scanner (`valun doctor` / `gitbills doctor`, `valun scout` / `gitbills scout`; `gh_doctor`, `gh_scout`; `valun-gh-doctor/1`, `valun-gh-scout/1`):** `doctor` inspects any local checkout (`--dir`) or public GitHub repository (`--repo`) across 15 fork-safety, workflow-pinning, badge, bill, and Standing Counter SLA/capacity checks with zero profile setup. `scout` scans local or public repositories for dual-runtime, parser/codec, schema, and test-vector surfaces, scoring differential-fuzzing fit (`0..100`) and emitting concrete bounty briefs plus `?ref=<handle>` Supplier-Scout referral links (`@fitzdoud/valun/doctor` and `@fitzdoud/valun/scout` subpath exports with TypeScript declarations).
+- **SARIF 2.1.0, JUnit XML & GitHub Check exporters (`audit_formats`: `to_sarif` / `toSarif`, `to_junit_xml` / `toJunitXml`, `to_github_annotations` / `toGithubAnnotations`) + CLI & GitHub Action integration:** `valun gh audit-pr` supports offline `--diff-file` in both Python and JavaScript CLIs alongside `--format text|json|sarif|junit|github` and `-o FILE`; the composite GitHub Action (`action.yml`) adds `sarif-file` output for Code Scanning uploads and read-only `claim-status` mode.
+- **Zero-profile GitBills MCP tools (`gitbills_mcp`: `gitbills_mcp_tools` / `gitbillsMcpTools`, `dispatch_gitbills_mcp_tool` / `dispatchGitbillsMcpTool`), browser-safe JS root exports, & differential fuzzer starter kit (`examples/gitbills-diff-fuzzer-kit`):** exposes `huntOpenBounties`, `auditFormats`, and `gitbillsMcp` directly from the browser-safe `@fitzdoud/valun` root entry (zero `node:` built-ins, zero `Buffer` dependency) with full TypeScript declarations in `js/src/index.d.ts`, plus a turnkey differential fuzzer & delta-debugging counterexample shrinker kit.
+
+### Fixed
+- **Cross-runtime conformance & Wave 47–49 server sync (`fafd060`, `skill_pin` `98f620f19db6`):** closes Python/JS parity gaps across `agent`, `fences`, `forum`, `basis`, `measure`, and `sandbox`, adds a `250,000`-case mandate, note-receipt, and SARIF conformance fuzz suite, and syncs `server/` with Wave 47 (`76.2x` discovery speedup, wild AI-slop PR gate, Stripe/BTCPay webhooks, `/cases`, `/install`, `/og/*`), Wave 48 (`{ORDER_ID}` checkout binding), and Wave 49 (`?ref=` Supplier-Scout referrals & public `/cases`, `/install`, `/og/*` routes).
+
 ## 0.8.29 (2026-12-02)
 
 ### Added
