@@ -681,7 +681,13 @@ def _not_json(name):
     raise ValueError(f'{name} is not JSON')
 
 
-_STRICT_JSON = json.JSONDecoder(parse_constant=_not_json)    # NaN and the infinities are not JSON (JSON.parse agrees)
+# JSON.parse reads every number as binary64, including integers too long for
+# CPython's configurable int digit ceiling. A discarded duplicate value must not
+# make us skip a job which JavaScript accepts. Job validation accepts no numeric
+# fields, so these numbers are still refused wherever they survive decoding.
+# Named NaN/Infinity tokens remain invalid JSON (numeric overflow is JSON.parse's
+# infinity, and validation refuses it like any other number).
+_STRICT_JSON = json.JSONDecoder(parse_constant=_not_json, parse_int=float)
 
 
 def _no_cr(line):
