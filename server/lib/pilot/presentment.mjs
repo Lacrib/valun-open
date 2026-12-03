@@ -475,6 +475,11 @@ function statsIndex(pilot) {
   STATS.set(pilot, {gen, size, all, by});
   return by;
 }
+// A request-local snapshot lets lists reuse the index without checking its size once per issuer.
+export function issuerRecords(pilot) {
+  return new Map([...statsIndex(pilot)].map(([id, row]) => [id, {honored_presentments: row.honored,
+    dishonored_presentments: row.dishonored, presentments: row.total}]));
+}
 export function issuerRecord(pilot, issuerId) {
   const row = statsIndex(pilot).get(issuerId);
   return {honored_presentments: row?.honored ?? 0, dishonored_presentments: row?.dishonored ?? 0, presentments: row?.total ?? 0};
@@ -490,9 +495,9 @@ function presentmentHoldsClaim(pilot, pr, now) {
   return s.state === 'open' || (s.state === 'delivered_late' && !s.completed);
 }
 // GET /participants/<x>/counter `stats`. `open`: the issuer's queue length when the caller counted it already (GET
-// /counters counts every issuer's queue in one pass over the presentments).
-export function counterStats(pilot, issuerId, now = nowOf(pilot), {open = undefined} = {}) {
-  const rec = activeCounter(pilot, issuerId, now), r = issuerRecord(pilot, issuerId);
+// /counters counts every issuer's queue in one pass over the presentments). `record` may come from issuerRecords.
+export function counterStats(pilot, issuerId, now = nowOf(pilot), {open = undefined, record = undefined} = {}) {
+  const rec = activeCounter(pilot, issuerId, now), r = record ?? issuerRecord(pilot, issuerId);
   open ??= queueOf(pilot, issuerId, now).length;
   const max = rec ? rec.body.max_concurrent_presentments : 0;
   return {open_presentments: open, capacity_available: Math.max(0, max - open), max_concurrent_presentments: max,

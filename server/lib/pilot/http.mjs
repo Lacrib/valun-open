@@ -41,6 +41,7 @@ import {parseLeaderboardQuery, buildLeaderboard, contributorSummary} from './git
 import {parseIssueRef, fetchPublicIssuePreview, createLaunchRequest, getLaunchRequest, parseLaunchFormBody, activateLaunchRequest} from './gitbills-launch.mjs';
 import {renderGitBillsLaunchPage, renderGitBillsScanPage} from './discovery.mjs';
 import {parseRepoRef, fetchPublicRepoMeta, repoBillSummary, buildRepoScan, buildBountyFeed, renderBountyAtomXml} from './gitbills-scan.mjs';
+import {verifyStripeWebhook, verifyBtcpayWebhook, recordVerifiedPayment} from './gitbills-webhooks.mjs';
 
 // The source text of each statement template, as /info publishes it (OQ-18).
 const sources = o => Object.fromEntries(Object.entries(o).map(([k, f]) => [k, f.toString().replace(/\s+/g, ' ')]));
@@ -498,8 +499,64 @@ export function createPilotRoutes({pilot, cfg, adminTokenHash = null}) {
     return v;
   }
 
+  // Signatures cover the exact wire bytes, never decoded or reserialized JSON. The transport bounds memory at
+  // 256 KiB; the verifier separately enforces its existing 64 KiB payload limit. Keep the socket alive on refusal
+  // long enough for lib/http.mjs to send its small JSON error, then close it instead of accepting an unread body.
+  async function readWebhookBody(req) {
+    const max = 256 * 1024;
+    if (Number(req.headers['content-length']) > max) throw new PilotError('too_large', 'request body too large', 413);
+    let size = 0; const chunks = [];
+    for await (const chunk of req.iterator({destroyOnReturn: false})) {
+      if (!Buffer.isBuffer(chunk)) throw new PilotError('invalid_field', 'invalid webhook', 400);
+      size += chunk.length;
+      if (size > max) throw new PilotError('too_large', 'request body too large', 413);
+      chunks.push(chunk);
+    }
+    return Buffer.concat(chunks, size);
+  }
+
+  async function webhook(req, res, send, clientIp, stripe) {
+    if (req.method !== 'POST')
+      return send(res, 405, {error: 'method_not_allowed', message: 'Use POST.'}, undefined, {Allow: 'POST', Connection: 'close'});
+    const secret = stripe ? process.env.GITBILLS_STRIPE_WEBHOOK_SECRET : process.env.GITBILLS_BTCPAY_WEBHOOK_SECRET;
+    if (!secret) throw new PilotError('webhook_not_configured', 'webhook unavailable', 503);
+    const refused = LOCAL ? localWriteRefusal(req) : null;
+    if (refused) throw refused;
+    const wait = limited(`ip:${clientIp(req)}`, ipWritesPerMinute);
+    if (wait) throw rateLimited(wait);
+    const name = stripe ? 'stripe-signature' : 'btcpay-sig';
+    let count = 0;
+    for (let i = 0; i < req.rawHeaders.length; i += 2)
+      if (req.rawHeaders[i].toLowerCase() === name) count++;
+    const signature = req.headers[name];
+    if (count !== 1 || typeof signature !== 'string' || !signature.length || signature.length > (stripe ? 8192 : 256))
+      throw new PilotError('invalid_field', 'invalid webhook', 400);
+    const body = await readWebhookBody(req);
+    const payment = stripe ? verifyStripeWebhook(body, signature, secret) : verifyBtcpayWebhook(body, signature, secret);
+    const result = await pilot.serial(() => recordVerifiedPayment(pilot, payment));
+    return send(res, 200, {ok: true, duplicate: result.duplicate});
+  }
+
+  function acknowledgePaidOrder(orderId) {
+    const previous = pilot.s.gitbills_paid_queue ?? [];
+    const next = previous.filter(entry => entry.order_ref !== orderId);
+    if (next.length === previous.length) {
+      const orders = orderId.startsWith('vq_') ? pilot.s.gitbills_quotes : pilot.s.gitbills_launches;
+      if (!orders?.some(order => (order.quote_id ?? order.launch_id) === orderId && order.payment_verified === true))
+        throw new PilotError('not_found', 'not found', 404);
+      return {ok: true};
+    }
+    pilot.s.gitbills_paid_queue = next;
+    try { pilot.save(); }
+    catch (error) { pilot.s.gitbills_paid_queue = previous; throw error; }
+    return {ok: true};
+  }
+
   async function handle(req, res, url, send, clientIp) {
     const p = url.pathname.slice('/pilot/v1'.length) || '/';
+    // Provider signatures authenticate these writes, including while the tracker is bootstrapping.
+    if (p === '/gitbills/webhooks/stripe') return webhook(req, res, send, clientIp, true);
+    if (p === '/gitbills/webhooks/btcpay') return webhook(req, res, send, clientIp, false);
     const G = req.method === 'GET', P = req.method === 'POST', U = req.method === 'PUT';
     // HEAD (fix inbox #142): the public reads below answer it as GET (R: a read), with the GET's status and headers and
     // no body (Node sends none to a HEAD; lib/http.mjs). Nowhere else: a HEAD is never authenticated, since
@@ -566,6 +623,13 @@ export function createPilotRoutes({pilot, cfg, adminTokenHash = null}) {
       if (LOCAL && adminTokenHash && (!loopback || proxied)) throw new PilotError('admin_loopback_only', LOCAL_ADMIN_LOOPBACK, 403);
       if (LOCAL && adminTokenHash && tok !== adminTokenHash) throw new PilotError('admin_token_required', LOCAL_ADMIN_TOKEN, 403);
       if (!adminTokenHash || !loopback || proxied || tok !== adminTokenHash) throw new PilotError('not_found', 'not found', 404);
+      if (G && p === '/admin/gitbills/paid-orders') return send(res, 200, {orders: pilot.s.gitbills_paid_queue ?? []});
+      if (P && ((m = /^\/admin\/gitbills\/paid-orders\/(vq_[0-9a-f]{16})\/ack$/.exec(p))
+        || (m = /^\/admin\/gitbills\/paid-orders\/(vl_[0-9a-f]{16})\/ack$/.exec(p)))) {
+        const b = await readJson(req, 4096);
+        if (Object.keys(b).length) throw new PilotError('invalid_field', 'acknowledgement takes no fields', 400);
+        return send(res, 200, await pilot.serial(() => acknowledgePaidOrder(m[1])));
+      }
       if (P && (m = /^\/admin\/gitbills\/topup-quote\/(vq_[0-9a-f]{16})\/fulfill$/.exec(p))) {
         const b = await readJson(req, 4096);
         return send(res, 200, await pilot.serial(() => fulfillTopupQuote(pilot, m[1], b)));

@@ -122,6 +122,19 @@ export function byteRange(header, size) {
 // the landing too, on any host.
 const HOME_HOSTS = new Set(['valun.tech', 'www.valun.tech']);
 export const GITBILLS_HOSTS = new Set(['gitbills.com', 'www.gitbills.com']);
+const GITBILLS_WEBHOOK_PATHS = new Set(['/pilot/v1/gitbills/webhooks/stripe', '/pilot/v1/gitbills/webhooks/btcpay']);
+const WEBHOOK_ERRORS = Object.freeze({
+  invalid_field: [400, 'Invalid webhook.'],
+  bad_signature: [401, 'Webhook signature rejected.'],
+  not_found: [404, 'Not found.'],
+  too_large: [413, 'Request body too large.'],
+  webhook_not_configured: [503, 'Webhook unavailable.'],
+  rate_limited: [429, 'Too many requests.'],
+  host_not_allowed: [403, 'Request refused.'],
+  cross_origin: [403, 'Request refused.'],
+  json_required: [415, 'JSON required.'],
+  method_not_allowed: [405, 'Use POST.'],
+});
 const decodeSegment = segment => { try { return decodeURIComponent(segment); } catch { return ''; } };
 const HTML = 'text/html; charset=utf-8';
 const TYPES = {'.md': 'text/markdown; charset=utf-8', '.txt': 'text/plain; charset=utf-8', '.html': 'text/html; charset=utf-8', '.js': 'text/javascript; charset=utf-8', '.css': 'text/css; charset=utf-8', '.png': 'image/png', '.svg': 'image/svg+xml', '.woff2': 'font/woff2', '.json': 'application/json; charset=utf-8', '.jpg': 'image/jpeg', '.vtt': 'text/vtt; charset=utf-8', '.mp4': 'video/mp4'};
@@ -257,6 +270,18 @@ export function createHandler({service, mcp, cfg, publicDir, pilotRoutes = null,
 
   async function route(req, res) {
     const url = new URL(req.url, 'http://x'), p = url.pathname;
+    if (GITBILLS_WEBHOOK_PATHS.has(p)) {
+      if (req.method !== 'POST') return send(res, 405, {error: 'method_not_allowed', message: 'Use POST.'}, undefined,
+        {Allow: 'POST', Connection: 'close'});
+      if (!pilotRoutes) return send(res, 503, {error: 'webhook_not_configured', message: 'Webhook unavailable.'}, undefined,
+        {Connection: 'close'});
+    }
+    if (p === '/admin/gitbills/paid-orders' || p.startsWith('/admin/gitbills/paid-orders/')) {
+      if (!pilotRoutes) return send(res, 404, {error: 'not_found', message: 'Not found.'});
+      const adminUrl = new URL(url);
+      adminUrl.pathname = `/pilot/v1${p}`;
+      return pilotRoutes(req, res, adminUrl, send, clientIp);
+    }
     // A HEAD is answered as a GET on the pages and files served here, /llms.txt, the A2A front door's reads and the
     // network's public reads (fix inbox #142): the same status and headers, Content-Length included (send() counts the
     // body the GET would get), and no body, which Node leaves out of an answer to HEAD. Uptime monitors, link checkers and
@@ -438,6 +463,7 @@ export function createHandler({service, mcp, cfg, publicDir, pilotRoutes = null,
   function publicRead(req) {
     let p = '';
     try { p = new URL(req.url, 'http://x').pathname; } catch { return null; }
+    if (p.startsWith('/pilot/v1/admin/') || GITBILLS_WEBHOOK_PATHS.has(p)) return null;
     return (req.method === 'GET' || req.method === 'HEAD')
       && (!req.headers.authorization || p === '/pilot/v1/gitbills/leaderboard' || p === '/pilot/v1/gitbills/audit-pr' || p.startsWith('/pilot/v1/gitbills/topup-quote/')
         || p === '/pilot/v1/gitbills/launch-issue' || p.startsWith('/pilot/v1/gitbills/launch-request/')
@@ -447,6 +473,15 @@ export function createHandler({service, mcp, cfg, publicDir, pilotRoutes = null,
 
   return async (req, res) => {
     try { await route(req, res); } catch (e) {
+      let webhook = false;
+      try { webhook = GITBILLS_WEBHOOK_PATHS.has(new URL(req.url, 'http://x').pathname); } catch { /* malformed request URL */ }
+      if (webhook) {
+        const candidate = e?.name === 'PilotError' ? e.code : null;
+        const code = typeof candidate === 'string' && Object.hasOwn(WEBHOOK_ERRORS, candidate) ? candidate : 'internal_error';
+        const [status, message] = code === 'internal_error' ? [500, 'Webhook processing failed.'] : WEBHOOK_ERRORS[code];
+        return send(res, status, {error: code, message}, undefined, {Connection: 'close',
+          ...(status === 405 ? {Allow: 'POST'} : {}), ...(status === 429 ? {'Retry-After': '60'} : {})});
+      }
       const cors = publicRead(req) || {};
       if (e instanceof UserError) return send(res, e.code, {error: e.message}, undefined, cors);
       if (e.name === 'PilotError') return send(res, e.status, {error: e.code, message: e.message, ...(e.extra || {})}, undefined, cors);

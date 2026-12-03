@@ -21,7 +21,7 @@ import {agentPageShown} from './agents.mjs';
 import {esc, WHO, top, foot} from './loops.mjs';
 import {pageHead, pageTail, HONESTY_NOTE, LIFECYCLE_STAGES, billClient, GH_SETUP_MIN_CLIENT} from './bills.mjs';
 import {counterStateWord, counterPageUrl, presentCommand, prAuditBadgePath, prAuditEmbedMarkdown, contributorBadgePath, contributorEmbedMarkdown, repoBadgePath, repoEmbedMarkdown} from './badges.mjs';
-import {SERVICE_RE, countersById, counterState, counterView, counterStats, presentmentState, creditsText} from './presentment.mjs';
+import {SERVICE_RE, countersById, counterState, counterView, counterStats, issuerRecords, presentmentState, creditsText} from './presentment.mjs';
 import {PUBLIC_ORIGIN} from './units.mjs';
 import {LOCAL} from '../environment.mjs';
 
@@ -69,7 +69,9 @@ export function counterList(pilot, {state = 'active', service = null, includeOpe
     const id = pr?.body?.issuer?.id;
     if (issuers.has(id) && presentmentState(pilot, pr, now).in_queue) open.set(id, (open.get(id) ?? 0) + 1);
   }
-  const stats = new Map([...issuers].map(id => [id, counterStats(pilot, id, now, {open: open.get(id) ?? 0})])), who = new Map();
+  const records = issuers.size ? issuerRecords(pilot) : new Map();
+  const stats = new Map([...issuers].map(id => [id, counterStats(pilot, id, now, {open: open.get(id) ?? 0,
+    record: records.get(id) ?? {honored_presentments: 0, dishonored_presentments: 0, presentments: 0}})])), who = new Map();
   const rows = recs.map(({rec, p, st}) => {
     if (!who.has(p.id)) who.set(p.id, authorWhoRuns(pilot, p));
     return {participant_id: p.id, handle: p.handle, who_runs: who.get(p.id), active: st === 'active', counter: counterView(pilot, rec, now), stats: stats.get(p.id),

@@ -82,17 +82,11 @@ function readPilot(pilot, bills = pilot.s.bills ?? {}) {
 const newestFirst = (a, b) => Date.parse(b.created_at) - Date.parse(a.created_at)
   || (a.bill_id < b.bill_id ? -1 : a.bill_id > b.bill_id ? 1 : 0);
 function allRepoBills(pilot, repo, now) {
-  const query = {repo, includeOperator: true}, first = billList(readPilot(pilot), query, now);
-  if (first.total <= first.bills.length) return first.bills;
-  // billList has no cursor. Partition only the records it did not return into batches no larger than its own cap;
-  // each batch still uses billList's live state, issuer handling, and repository matching.
-  const seen = new Set(first.bills.map(bill => bill.bill_id));
-  const rest = Object.entries(pilot.s.bills ?? {}).filter(([, record]) =>
-    record.body.repo.toLowerCase() === repo && !seen.has(record.body.bill_id));
-  const bills = [...first.bills];
-  for (let offset = 0; offset < rest.length; offset += BILLS_LISTED)
-    bills.push(...billList(readPilot(pilot, Object.fromEntries(rest.slice(offset, offset + BILLS_LISTED))), query, now).bills);
-  return bills.sort(newestFirst);
+  const listed = billList(readPilot(pilot), {repo, includeOperator: true}, now, {limit: null});
+  if (listed.total <= BILLS_LISTED) return listed.bills;
+  // Retain the old capped-first-read behavior for duplicate signed bill IDs while rendering each record only once.
+  const first = listed.bills.slice(0, BILLS_LISTED), seen = new Set(first.map(bill => bill.bill_id));
+  return [...first, ...listed.bills.slice(BILLS_LISTED).filter(bill => !seen.has(bill.bill_id))].sort(newestFirst);
 }
 
 function summaryBill(bill) {

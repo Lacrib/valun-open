@@ -22,7 +22,7 @@ import {isPortableGuarantee} from './lots.mjs';
 import {PUBLIC_ORIGIN, ON_TESTNET} from './units.mjs';
 import {LOCAL} from '../environment.mjs';
 import {creditsText, safeText, isoField, partyField, exactFields, CREATED_SKEW_MS, COUNTER_ID_RE, countersById, counterState, activeCounter, counterStats,
-  presentmentState} from './presentment.mjs';
+  issuerRecords, presentmentState} from './presentment.mjs';
 import {dischargeTargetIds} from './rollover.mjs';
 
 export const BILL_PROTOCOL = 'valun-bill/1';
@@ -139,14 +139,15 @@ export function billState(b, now) {
 // issuer at par: a set-off retired them (lot.retired_by_setoff), a bilateral discharge cancelled them (the deal's
 // discharged_amount), or a presentment naming it was honored (Wave 34: as one of the origins of a multi-origin
 // presentment, too).
-export function lifecycleOf(pilot, b, now = nowOf(pilot)) {
+export function lifecycleOf(pilot, b, now = nowOf(pilot), context = null) {
   const a = b.award;
   if (!a) return {awarded: false, transferred_second_hand: false, redeemed_at_counter: false};
   const s = pilot.s, lot = s.origin_lots?.[a.deal_id] ?? null, d = s.deals?.[a.deal_id] ?? null, issuer = b.body.issuer.id;
-  const presented = Object.values(s.presentments || {}).filter(pr => dischargeTargetIds(s.deals?.[pr.deal_id]?.versions?.[0]?.terms).includes(a.deal_id));
+  const presented = context ? context.presented.get(a.deal_id) ?? []
+    : Object.values(s.presentments || {}).filter(pr => dischargeTargetIds(s.deals?.[pr.deal_id]?.versions?.[0]?.terms).includes(a.deal_id));
   const third = id => id && id !== a.claimant_id && id !== issuer;
   const second = !!lot?.second_hand || (lot?.slices ?? []).some(x => x.units > 0 && third(x.holder_id)) || presented.some(pr => third(pr.body.holder.id));
-  const redeemed = (lot?.retired_by_setoff ?? 0) > 0 || (d?.discharged_amount ?? 0) > 0 || presented.some(pr => presentmentState(pilot, pr, now).state === 'honored');
+  const redeemed = (lot?.retired_by_setoff ?? 0) > 0 || (d?.discharged_amount ?? 0) > 0 || presented.some(pr => (context ? context.stateOf(pr) : presentmentState(pilot, pr, now)).state === 'honored');
   return {awarded: true, transferred_second_hand: second, redeemed_at_counter: redeemed};
 }
 export function lifecycleStage(pilot, b, now = nowOf(pilot)) {
@@ -159,7 +160,7 @@ export function lifecycleStage(pilot, b, now = nowOf(pilot)) {
 // The issuer's Redemption Counter as a bill shows it: the one the bill names, else the issuer's active one now (named_in_bill
 // false), with its response time, its services and the issuer's presentment record; null when there is none. When that
 // counter was replaced and the issuer has a newer active one, current_counter_id names it (Wave 37: the bill page links it).
-function counterSummary(pilot, b, now) {
+function counterSummary(pilot, b, now, context = null) {
   const bound = b.award ? pilot.s.origin_lots?.[b.award.deal_id]?.counter_snapshot ?? pilot.s.deals?.[b.award.deal_id]?.counter_snapshot : null;
   const id = bound?.counter_id ?? b.body.counter_id;
   const rec = id ? countersById(pilot)[id] ?? null : activeCounter(pilot, b.body.issuer.id, now);
@@ -172,17 +173,18 @@ function counterSummary(pilot, b, now) {
     ...(bound ? {bound_to_origin: true, origin_deal_id: b.award.deal_id, counter_hash: bound.counter_hash} : {}),
     response_sla_hours: terms.response_sla_hours, max_concurrent_presentments: terms.max_concurrent_presentments,
     services: terms.services.map(x => ({service: x.service, title: x.title, price: x.price, credits_display: creditsText(x.price)})),
-    stats: counterStats(pilot, b.body.issuer.id, now), url: `${PUBLIC_ORIGIN}/pilot/v1/participants/${b.body.issuer.id}/counter`};
+    stats: context ? context.statsFor(b.body.issuer.id) : counterStats(pilot, b.body.issuer.id, now), url: `${PUBLIC_ORIGIN}/pilot/v1/participants/${b.body.issuer.id}/counter`};
 }
 // Read expiry without mutating public views: offers have their own acceptance deadline.
 const guaranteeStateAt = (g, now) => g.state === 'offered' && Date.parse(g.terms?.offer_expires_at) <= now ? 'offer_expired'
   : g.state === 'active' && Date.parse(g.terms?.expires_at) <= now ? 'expired' : g.state;
 // The Portable Cover of the awarded deal's note, read live: every valun-guarantee/2 or /3 of scope
 // current_holder_of_deal whose origin_deal_id is the awarded deal, offered or active; active: whether one is active now.
-function coverSummary(pilot, b, now) {
+function coverSummary(pilot, b, now, context = null) {
   const a = b.award, P = pilot.s.participants || {};
   if (!a) return {active: false, guarantees: []};
-  const gs = Object.values(pilot.s.guarantees || {}).filter(g => isPortableGuarantee(g) && g.terms.origin_deal_id === a.deal_id)
+  const gs = (context ? context.guarantees.get(a.deal_id) ?? []
+    : Object.values(pilot.s.guarantees || {}).filter(g => isPortableGuarantee(g) && g.terms.origin_deal_id === a.deal_id))
     .map(g => ({guarantee_id: g.id, state: guaranteeStateAt(g, now), backer_id: g.backer, backer_handle: P[g.backer]?.handle ?? null, cap_amount: g.terms.cap?.amount ?? null,
       credits_display: Number.isSafeInteger(g.terms.cap?.amount) ? creditsText(g.terms.cap.amount) : null, due_at: g.terms.due_at ?? null, expires_at: g.terms.expires_at ?? null,
       named_in_award: g.id === a.guarantee_id}))
@@ -190,19 +192,64 @@ function coverSummary(pilot, b, now) {
   return {active: gs.some(g => g.state === 'active'), guarantees: gs};
 }
 
+// These indexes live for one synchronous list read; later reads always see changed records and deadlines.
+function billListContext(pilot, records, now) {
+  const issuers = new Set(records.map(b => b.body.issuer.id));
+  const awarded = new Set(records.flatMap(b => b.award ? [b.award.deal_id] : []));
+  const presented = new Map(), guarantees = new Map(), byIssuer = new Map(), states = new Map();
+  const stateOf = pr => {
+    if (!states.has(pr)) states.set(pr, presentmentState(pilot, pr, now));
+    return states.get(pr);
+  };
+  if (records.length) for (const pr of Object.values(pilot.s.presentments || {})) {
+    const issuer = pr?.body?.issuer?.id;
+    if (issuers.has(issuer)) {
+      if (!byIssuer.has(issuer)) byIssuer.set(issuer, []);
+      byIssuer.get(issuer).push(pr);
+    }
+    if (!awarded.size) continue;
+    for (const id of new Set(dischargeTargetIds(pilot.s.deals?.[pr.deal_id]?.versions?.[0]?.terms))) {
+      if (!awarded.has(id)) continue;
+      if (!presented.has(id)) presented.set(id, []);
+      presented.get(id).push(pr);
+    }
+  }
+  if (awarded.size) for (const guarantee of Object.values(pilot.s.guarantees || {})) {
+    if (!isPortableGuarantee(guarantee) || !awarded.has(guarantee.terms.origin_deal_id)) continue;
+    const id = guarantee.terms.origin_deal_id;
+    if (!guarantees.has(id)) guarantees.set(id, []);
+    guarantees.get(id).push(guarantee);
+  }
+  let issuerStats = null;
+  const stats = new Map();
+  return {presented, guarantees, stateOf,
+    statsFor(id) {
+      if (!stats.has(id)) {
+        issuerStats ??= issuerRecords(pilot);
+        const open = (byIssuer.get(id) ?? []).reduce((count, pr) => count + Number(stateOf(pr).in_queue), 0);
+        stats.set(id, counterStats(pilot, id, now, {open,
+          record: issuerStats.get(id) ?? {honored_presentments: 0, dishonored_presentments: 0, presentments: 0}}));
+      }
+      return stats.get(id);
+    },
+  };
+}
+
 // A bill as GET /bills and GET /bills/<id> show it: its signed fields exactly as signed (a verifier picks BILL_FIELDS out
 // of the view and hashes them: bill_hash, then checks the signature over the post statement), and beside them its hash
 // and signature, its state and lifecycle, the amount in Credits, the issuer's handle and who runs it, the award, the
 // issuer's counter, the Portable Cover, its links and the command that verifies it.
-export function billView(pilot, b, now = nowOf(pilot), {client = undefined} = {}) {
+export function billView(pilot, b, now = nowOf(pilot), {client = undefined, context = null} = {}) {
   const body = b.body, p = pilot.s.participants[body.issuer.id] ?? null, id = body.bill_id, run = `uvx --from ${billClient(client)} valun${LOCAL ? ' --profile local' : ''}`;
+  const state = billState(b, now), lifecycle = lifecycleOf(pilot, b, now, context);
+  const stage = state !== 'awarded' ? state : lifecycle.redeemed_at_counter ? 'redeemed_at_counter' : lifecycle.transferred_second_hand ? 'transferred_second_hand' : 'awarded';
   return {...Object.fromEntries(BILL_FIELDS.map(k => [k, body[k]])), bill_hash: b.bill_hash, signature: b.signature,
-    state: billState(b, now), lifecycle_stage: lifecycleStage(pilot, b, now), lifecycle: lifecycleOf(pilot, b, now),
+    state, lifecycle_stage: stage, lifecycle,
     credits_display: creditsText(body.amount), issuer_handle: p?.handle ?? null, who_runs: authorWhoRuns(pilot, p), posted_at: b.posted_at,
     ...(b.state === 'withdrawn' ? {withdrawn_at: b.withdrawn_at} : {}),
     award: b.award ? {deal_id: b.award.deal_id, claimant_id: b.award.claimant_id, claimant_handle: b.award.claimant_handle, merge_sha: b.award.merge_sha,
       pr_url: b.award.pr_url, guarantee_id: b.award.guarantee_id, awarded_at: b.award.awarded_at, signature: b.award.signature} : null,
-    counter: counterSummary(pilot, b, now), portable_cover: coverSummary(pilot, b, now),
+    counter: counterSummary(pilot, b, now, context), portable_cover: coverSummary(pilot, b, now, context),
     github_url: githubUrl(body), url: billUrl(id), verify_command: `${run} bill verify ${id} --server ${PUBLIC_ORIGIN}`};
 }
 
@@ -235,15 +282,17 @@ export function parseBillQuery(params) {
 // without case), each with its who_runs. issue= (Wave 38) keeps only the bills of that issue number (of any repository
 // without repo=: the issuer rule above is the same with it or without it). state= is a state (open, withdrawn, expired,
 // awarded: every awarded bill) or a later stage of an awarded one (transferred_second_hand, redeemed_at_counter).
-export function billList(pilot, {repo = null, issue = null, state = null, includeOperator = false} = {}, now = nowOf(pilot), {client = undefined} = {}) {
+// Internal readers can pass limit: null to reuse this one indexed pass for an uncapped repository summary.
+export function billList(pilot, {repo = null, issue = null, state = null, includeOperator = false} = {}, now = nowOf(pilot), {client = undefined, limit = BILLS_LISTED} = {}) {
   const want = repo?.toLowerCase() ?? null;
-  const views = Object.values(billsOf(pilot)).filter(b => (want === null || b.body.repo.toLowerCase() === want) && (issue === null || b.body.issue_number === issue))
-    .map(b => billView(pilot, b, now, {client}))
+  const records = Object.values(billsOf(pilot)).filter(b => (want === null || b.body.repo.toLowerCase() === want) && (issue === null || b.body.issue_number === issue));
+  const context = billListContext(pilot, records, now);
+  const views = records.map(b => billView(pilot, b, now, {client, context}))
     .filter(v => state === null || (BILL_STATES.includes(state) ? v.state === state : v.lifecycle_stage === state))
     .sort((x, y) => Date.parse(y.created_at) - Date.parse(x.created_at) || (x.bill_id < y.bill_id ? -1 : 1));
   const shown = repo !== null || includeOperator ? views : views.filter(v => v.who_runs === 'other');
   return {network: NETWORK, unit: pilot.unit, ...(repo !== null ? {repo} : {}), ...(issue !== null ? {issue} : {}), exclude_operator_default: repo === null,
-    include_operator: repo !== null || includeOperator, total: shown.length, excluded_operator_or_team: views.length - shown.length, bills: shown.slice(0, BILLS_LISTED)};
+    include_operator: repo !== null || includeOperator, total: shown.length, excluded_operator_or_team: views.length - shown.length, bills: limit === null ? shown : shown.slice(0, limit)};
 }
 
 // Ended bills never awarded, past ENDED_KEEP_MS, are dropped (with the lock held); and of those still kept, at most

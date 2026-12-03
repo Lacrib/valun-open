@@ -1,0 +1,11 @@
+{
+  "commit": "f95ff160376decf071798c9afa292b1eb840bac9",
+  "sha256": {
+    "bills.mjs": "6ed7fe38be05a4005c75235ce871cc1612c31432e7e4892f9c0cc249cc9e2a6e",
+    "discovery.mjs": "bc042d035542822d896c373f663615c404f1195cb7745f2e209bac54ae7895fb",
+    "gitbills-leaderboard.mjs": "b1ec04298b25a7756777b1370e1c0ed0b48dce82c6cc073188433dd30fdfcdd3",
+    "gitbills-scan.mjs": "9cf8008edc05ab5e64ed74b38fbd5472e4782822d27ec613070b04191b68216e",
+    "market.mjs": "95fc6dde6a09669b43156eabd65065eb623bf2638cecf0fd54b790c80fadf4c4",
+    "presentment.mjs": "24a38a87df27967248e3f7fcaf4f7736408b01f39f37affd666a251046c76788"
+  }
+}

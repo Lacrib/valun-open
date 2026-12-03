@@ -14,7 +14,7 @@
 //   withdraw  valun-pilot/market-withdraw/1\n<listing_id>
 // The cycle with core.mjs is safe: this module uses its exports only inside functions. It never imports lib/a2a.mjs
 // (whose top level reads core.mjs): the client pin a view names comes from the caller (lib/pilot/http.mjs: CLIENT).
-import {PilotError, NETWORK, canonical, sha256, hasUnsafeText, PRICE_CAP, dealStatusAt} from './core.mjs';
+import {Pilot, PilotError, NETWORK, canonical, sha256, hasUnsafeText, PRICE_CAP, dealStatusAt} from './core.mjs';
 import {whoRuns} from './loops.mjs';
 import {statusClass} from './status.mjs';
 import {creditsText, issuerRecord} from './presentment.mjs';
@@ -58,7 +58,10 @@ export const listingHash = body => sha256(canonical(body));
 // every agent the server runs or keeps as a sandbox agent counted as 'operator' too: only 'other' is listed by default.
 export function authorWhoRuns(pilot, p) {
   if (!p) return 'unknown';
-  const rec = typeof pilot.directoryRecord === 'function' ? pilot.directoryRecord(p) : typeof pilot.publicParticipant === 'function' ? pilot.publicParticipant(p) : p;
+  // Classification only needs public participant fields. The built-in directory adds presentment statistics,
+  // which would enumerate all presentments for every author. Preserve custom directory hooks.
+  const rec = pilot.directoryRecord === Pilot.prototype.directoryRecord && pilot.publicParticipant === Pilot.prototype.publicParticipant ? pilot.publicParticipant(p)
+    : typeof pilot.directoryRecord === 'function' ? pilot.directoryRecord(p) : typeof pilot.publicParticipant === 'function' ? pilot.publicParticipant(p) : p;
   const w = whoRuns(rec);
   if (w !== 'other') return w;
   if (pilot.operatorTestIds?.has(p.id) || rec?.operator_test_agent === true || pilot.serverRun?.(p) || pilot.sandboxIds?.has(p.id)) return 'operator';

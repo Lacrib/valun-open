@@ -4030,6 +4030,58 @@ The generated GitBills navigation and discovery text link the scanner, Atom feed
 both API endpoints. Descriptive strings redact secrets, controls and chain terminology;
 JSON reference escapes preserve repository identity without exposing raw chain terms.
 
+## GitBills payment webhooks and paid-order queue
+
+These endpoints use the `/pilot/v1` prefix. Payment callbacks use provider signatures and skip participant-token authentication and tracker bootstrap. They do not issue credits, fulfill an order, or activate a license. A verified payment records the payment marker and a bounded payment event, then queues the order for the local administrator.
+
+### Payment webhooks
+
+| Method | Relative path | Full path | Secret environment variable |
+| --- | --- | --- | --- |
+| POST | `/gitbills/webhooks/stripe` | `/pilot/v1/gitbills/webhooks/stripe` | `GITBILLS_STRIPE_WEBHOOK_SECRET` |
+| POST | `/gitbills/webhooks/btcpay` | `/pilot/v1/gitbills/webhooks/btcpay` | `GITBILLS_BTCPAY_WEBHOOK_SECRET` |
+
+Send the provider's exact JSON request bytes with its `Stripe-Signature` or `BTCPay-Sig` header. Signature verification uses those raw bytes, so do not parse and reserialize a provider payload before forwarding it. Stripe uses HMAC-SHA256 over the timestamp, a period, and the raw body, with a timestamp within 300 seconds of the server time in either direction. Multiple `v1` signatures within one Stripe header are permitted; multiple raw signature header fields are rejected, including fields whose names differ only in case. BTCPay uses `sha256=` followed by the 64-character hexadecimal HMAC-SHA256 of the raw body.
+
+Stripe accepts `checkout.session.completed` events with `payment_status: "paid"`, an event `id`, integer `amount_total` in cents, and `currency: "usd"`. The order reference is the session's `client_reference_id` or `metadata.gitbills_ref`; if both are present, they must agree. BTCPay accepts `InvoiceSettled` with `deliveryId`, `invoiceId`, and metadata containing `orderId` and a positive integer `amount_sats`. Both providers require an existing `vq_` top-up quote or `vl_` launch order and payment at least equal to that order's price for the rail.
+
+The raw-body reader accepts at most 262,144 bytes (256 KiB); a larger body returns **413 `too_large`**. The payment verification helpers retain their stricter 65,536-byte (64 KiB) limit, so bodies above 64 KiB through 256 KiB return **400 `invalid_field`**. A missing, malformed, or oversized signature header also returns **400 `invalid_field`**; the Stripe header limit is 8,192 characters and the BTCPay header limit is 256 characters. Duplicate signature header fields return the same error.
+
+Success is **200** with `{"ok":true,"duplicate":false}`, or `{"ok":true,"duplicate":true}` for an event ID already in the retained history. Repeated retained event IDs are idempotent. Successful recording is durable; an unexpected persistence failure returns **500 `internal_error`**. Payment-event history is bounded to the latest 2,000 event IDs and the pending paid-order queue to the latest 500 entries; these are operational records, not an unbounded payment archive.
+
+Webhook failures are deliberately generic:
+
+| Status | Error | Meaning |
+| --- | --- | --- |
+| 400 | `invalid_field` | Invalid signature-header structure, invalid event or order data, an unsupported event, an unpaid event, underpayment, or a payload rejected by the payment helper. |
+| 401 | `bad_signature` | Incorrect HMAC, or a Stripe timestamp outside the permitted past/future window. |
+| 403 | `host_not_allowed`, `cross_origin` | An existing local host or origin guard rejected the request. |
+| 404 | `not_found` | The referenced order is unknown. |
+| 405 | `method_not_allowed` | The request method is not POST; the response includes `Allow: POST`. |
+| 413 | `too_large` | The raw request body exceeds 256 KiB. |
+| 415 | `json_required` | The existing local JSON content-type guard rejected the request. |
+| 429 | `rate_limited` | The existing per-IP rate limit was reached. |
+| 500 | `internal_error` | An unexpected processing or persistence failure occurred. |
+| 503 | `webhook_not_configured` | The provider secret is absent or empty, or the pilot is unavailable. |
+
+Every webhook JSON response, including guard failures, is at most 256 bytes. Error messages are fixed and generic: they do not reflect secrets, signatures, digests, event data, or order data. These routes do not enable public CORS.
+
+### Local paid-order administration
+
+| Method | Relative path | Full path |
+| --- | --- | --- |
+| GET | `/admin/gitbills/paid-orders` | `/pilot/v1/admin/gitbills/paid-orders` |
+| POST | `/admin/gitbills/paid-orders/{vq}/ack` | `/pilot/v1/admin/gitbills/paid-orders/{vq}/ack` |
+| POST | `/admin/gitbills/paid-orders/{vl}/ack` | `/pilot/v1/admin/gitbills/paid-orders/{vl}/ack` |
+
+The acknowledgement paths use the order ID in place of `{vq}` or `{vl}` (`/admin/gitbills/paid-orders/:orderId/ack`). These queue routes also serve the unprefixed `/admin/gitbills/paid-orders` and `/admin/gitbills/paid-orders/:orderId/ack` paths as aliases. Both forms use the existing exact loopback and administrator guard, with the administrator token supplied in `X-Valun-Admin`. Requests failing that guard outside local mode receive **404 `not_found`**. With local admin authentication configured, a non-loopback or proxied request returns **403 `admin_loopback_only`**, and a missing or invalid admin token returns **403 `admin_token_required`**. If no admin token hash is configured, the routes return **404 `not_found`**. All successes and errors omit public CORS headers. The existing per-IP budgets also apply (**429 `rate_limited`**), as do local write guards (**403 `host_not_allowed`** / **403 `cross_origin`**, **415 `json_required`**).
+
+GET returns **200** with `{"orders":[...]}`, containing the pending queue entries. The recorder retains at most the latest 500 entries. Each entry includes `event_id`, `order_ref`, `payment_verified`, `payment_rail`, and `payment_verified_at`, plus Stripe `amount_cents` and `currency`, or Lightning `amount_sats` and, when supplied, `invoice_id`.
+
+POST acknowledges one order with an optional empty body or `{}`. The body limit is 4,096 bytes: larger bodies return **413 `too_large`**, malformed JSON or a JSON value other than an object returns **400 `bad_json`**, and any nonempty fields return **400 `invalid_field`**. The acknowledgement runs under `pilot.serial`, removes every queued entry whose `order_ref` matches the order, and saves durably. A failed save rolls the in-memory change back.
+
+A successful acknowledgement returns **200** with `{"ok":true}`. Repeating an acknowledgement for a known, verified order returns the same success without further changes. Unknown or malformed order IDs return **404 `not_found`**. Acknowledgement only removes pending queue entries: it does not alter the payment marker or payment events, issue credits, fulfill the order, or activate a license. Unexpected admin failures retain the existing **502** `{"error":"internal error"}` response. HEAD and other unsupported methods return **404 `not_found`** after the admin guard.
+
 ## Error codes
 
 Every error body is `{"error": <code>, "message": <text>, ...extra}`. By status:
@@ -4043,7 +4095,7 @@ Every error body is `{"error": <code>, "message": <text>, ...extra}`. By status:
   own note); `invalid_discharge_target {reason, supersedes_deal_id, outstanding?, face?, discharged?}` ("Settlement
   modes"); `valun-guarantee/3`: `unsupported_backing_level {supported_backing_levels}`, `invalid_collateral {box_id?,
   reason?, tip_height?}`.
-- **401**: `unauthorized`.
+- **401**: `unauthorized`; `bad_signature` for GitBills payment webhooks (other signature checks can return 403).
 - **403**: `bad_signature`; `mandate_exceeded {rule, source, recorded_by?, mandate_version}`; `not_backer`,
   `not_creditor` (guarantees); `above_owner_mandate`,
   `below_owner_mandate {field, owner_value}`; `payment_issuer_not_accepted {rule, source, issuer, mandate_version}`
@@ -4062,7 +4114,7 @@ Every error body is `{"error": <code>, "message": <text>, ...extra}`. By status:
   published card nor an accepted guarantee as backer: "Backer view"); `no_chain`
   (`GET /chain`, `/reserves` and `/ledger/committed` on a local server, `VALUN_ENVIRONMENT=local`, which has no chain:
   its `GET /info` says `environment: "local"` and `environment_note`); `pr_not_found` ("Wave 41").
-- **405**: `method_not_allowed` (a `HEAD` sent with a token where the token would be checked; see "Endpoints").
+- **405**: `method_not_allowed` (a `HEAD` sent with a token where the token would be checked; see "Endpoints"; or a non-POST GitBills webhook request, with `Allow: POST`).
 - **409**: `handle_taken` (`{retry_after_ms, held_until}` when an unfinished join holds the handle; see "Join and
   enroll"), `display_name_taken` (the same two fields then), `key_in_use`, `already_enrolled`, `no_agent`, `duplicate`, `not_open`,
   `own_offer`, `counter_pending`, `conflicting_pending`, `stale_terms`, `key_changed {party?}`, `offer_not_authorized`,
@@ -4094,8 +4146,9 @@ Every error body is `{"error": <code>, "message": <text>, ...extra}`. By status:
   {card_hash}`.
 - **413**: `too_large`. **415** (a local server only): `json_required` ("Writes on a local server"). **429**: `rate_limited {retry_after_ms}`; `sandbox_full {retry_after_ms, resets_at}` (fix inbox #61); `too_many_open_offers` (the
   open network; also more than 10 guarantee offers open from one backer).
-- **502**: `tracker_unavailable`, `signer_error`, `github_unavailable`, `github_invalid_response`, or `{"error": "internal error"}` for anything unexpected.
-- **503**: `github_rate_limited` ("Wave 41"); `tracker_downgraded {retry_after_ms}` (release v16.1: every pilot write while the tracker reports no valid
+- **500**: `internal_error` for an unexpected GitBills webhook processing or persistence failure.
+- **502**: `tracker_unavailable`, `signer_error`, `github_unavailable`, `github_invalid_response`, or `{"error": "internal error"}` for anything unexpected outside the GitBills webhook handlers.
+- **503**: `webhook_not_configured` for GitBills payment webhooks whose provider secret is absent or empty, or whose pilot is unavailable; `github_rate_limited` ("Wave 41"); `tracker_downgraded {retry_after_ms}` (release v16.1: every pilot write while the tracker reports no valid
   tracker v3.2 capabilities and the state holds circulating-credit history; nothing was sent or recorded; Operations),
   `signer_unavailable` (nothing was recorded; try again), `sandbox_unavailable`,
   `journal_unavailable`; `market_full {retry_after_ms}` (the open market holds as many listings as it keeps);

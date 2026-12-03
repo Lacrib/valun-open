@@ -1,6 +1,6 @@
 // Wave 44: contributor activity derived from the existing pilot records. These reads never write state or imply
 // that a note is cash: issued notes and completed transfers are earned Credits; work still under way is offered.
-import {PilotError} from './core.mjs';
+import {Pilot, PilotError} from './core.mjs';
 import {whoRuns} from './loops.mjs';
 import {creditsText, presentmentState} from './presentment.mjs';
 import {contributorBadgePath} from './badges.mjs';
@@ -26,8 +26,10 @@ export function parseLeaderboardQuery(searchParams) {
 }
 
 function participantWhoRuns(pilot, p, now) {
-  const record = typeof pilot.directoryRecord === 'function' ? pilot.directoryRecord(p, now)
-    : typeof pilot.publicParticipant === 'function' ? pilot.publicParticipant(p) : p;
+  // The built-in directory adds statistics unused by whoRuns; keep custom view hooks intact.
+  const record = pilot.directoryRecord === Pilot.prototype.directoryRecord && pilot.publicParticipant === Pilot.prototype.publicParticipant
+    ? pilot.publicParticipant(p) : typeof pilot.directoryRecord === 'function' ? pilot.directoryRecord(p, now)
+      : typeof pilot.publicParticipant === 'function' ? pilot.publicParticipant(p) : p;
   return whoRuns(record);
 }
 

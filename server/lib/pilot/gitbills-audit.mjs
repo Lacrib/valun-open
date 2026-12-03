@@ -32,6 +32,11 @@ const SECRET_RULES = Object.freeze([
   ['stripe_live_key', /sk_live_[A-Za-z0-9]{16,}/],
   ['private_key', /-----BEGIN [A-Z0-9 ]*PRIVATE KEY-----/],
 ]);
+// Literal added-line checks, independent of file extension. These are review signals, not a language parser.
+const ADDED_LINE_RULES = Object.freeze([
+  ['focused_or_skipped_test_added', /\.\s*only\s*\(|\b(?:test|describe)\s*\.\s*skip\s*\(|@\s*(?:unittest\s*\.\s*skip(?:If|Unless)?|pytest\s*\.\s*mark\s*\.\s*skip(?:if)?)\b/],
+  ['trojan_source_bidi', /[\u202a-\u202e\u2066-\u2069\u061c]/u],
+]);
 const redact = value => SECRET_RULES.reduce((text, [, pattern]) => text.replace(new RegExp(pattern.source, 'g'), '[REDACTED]'), value);
 // References are lowercased by parsePrRef, so use case-insensitive matching only for their displayed forms.
 const redactRef = value => value === null ? null
@@ -44,6 +49,11 @@ const sensitivePath = path => {
     || /\.(?:pem|key)$/.test(name);
 };
 const testPath = path => /test|spec/i.test(path);
+const aiToolArtifactPath = path => {
+  const parts = path.replaceAll('\\', '/').toLowerCase().split('/');
+  return ['.gitignore', '.ds_store'].includes(parts.at(-1))
+    || parts.some(part => /^\.(?:aider|cursor|windsurf|claude)/.test(part));
+};
 
 function boundedPatch(text) {
   if (typeof text !== 'string') throw new PilotError('invalid_diff', 'The pull request diff must be text.', 400);
@@ -102,12 +112,18 @@ export function auditPrDiff(patchText, prMeta = {}) {
     if (path !== null && !problemPaths.has(path)) problemPaths.set(path, redact(path).slice(0, MAX_PROBLEM_PATH));
     hunk_problems.push({rule, path: path === null ? null : problemPaths.get(path), line});
   };
+  const scanAddedLine = (line, lineNumber) => {
+    lines_added++;
+    const added = line.slice(1);
+    for (const [rule, pattern] of SECRET_RULES) if (pattern.test(added)) secretRules.add(rule);
+    for (const [rule, pattern] of ADDED_LINE_RULES) if (pattern.test(added)) problem(rule, lineNumber);
+  };
   const finishHunk = () => {
     if (hunk && (hunk.oldSeen !== hunk.oldCount || hunk.newSeen !== hunk.newCount)) problem('hunk_count_mismatch', hunk.line);
     hunk = null;
   };
-  const newFile = (oldPath, newPath) => {
-    finishHunk(); file = {oldPath, newPath, oldHeader: false, newHeader: false}; files.push(file);
+  const newFile = (oldPath, newPath, line) => {
+    finishHunk(); file = {oldPath, newPath, line, oldHeader: false, newHeader: false}; files.push(file);
   };
   const setPath = (side, raw, line, stripPrefix = true) => {
     const path = gitPath(raw, stripPrefix);
@@ -119,7 +135,7 @@ export function auditPrDiff(patchText, prMeta = {}) {
     const line = lines[i].replace(/\r$/, ''), lineNumber = i + 1;
     if (line.startsWith('diff --git ')) {
       const pair = /^("(?:\\.|[^"\\])*"|a\/.*?) ("(?:\\.|[^"\\])*"|b\/.*)$/.exec(line.slice(11));
-      newFile(null, null);
+      newFile(null, null, lineNumber);
       if (pair) { setPath('oldPath', pair[1], lineNumber); setPath('newPath', pair[2], lineNumber); }
       else problem('malformed_file_header', lineNumber);
       continue;
@@ -140,8 +156,7 @@ export function auditPrDiff(patchText, prMeta = {}) {
     // Within a hunk, +++ and --- are ordinary changed source lines, not file headers.
     if (hunk && (line.startsWith('+') || line.startsWith('-') || line.startsWith(' '))) {
       if (line[0] === '+') {
-        lines_added++;
-        for (const [rule, pattern] of SECRET_RULES) if (pattern.test(line.slice(1))) secretRules.add(rule);
+        scanAddedLine(line, lineNumber);
         hunk.newSeen++;
       } else if (line[0] === '-') { lines_removed++; hunk.oldSeen++; }
       else { hunk.oldSeen++; hunk.newSeen++; }
@@ -156,13 +171,13 @@ export function auditPrDiff(patchText, prMeta = {}) {
     if (line === '\\ No newline at end of file') continue;
     if (line.startsWith('--- ')) {
       finishHunk();
-      if (!file || file.oldHeader) newFile(null, null);
+      if (!file || file.oldHeader) newFile(null, null, lineNumber);
       setPath('oldPath', line.slice(4), lineNumber); file.oldHeader = true;
       continue;
     }
     if (line.startsWith('+++ ')) {
       finishHunk();
-      if (!file) newFile(null, null);
+      if (!file) newFile(null, null, lineNumber);
       setPath('newPath', line.slice(4), lineNumber); file.newHeader = true;
       continue;
     }
@@ -191,14 +206,17 @@ export function auditPrDiff(patchText, prMeta = {}) {
     else if (line.startsWith('+') || line.startsWith('-')) {
       problem('change_outside_hunk', lineNumber);
       if (line[0] === '+') {
-        lines_added++;
-        for (const [rule, pattern] of SECRET_RULES) if (pattern.test(line.slice(1))) secretRules.add(rule);
+        scanAddedLine(line, lineNumber);
       } else lines_removed++;
     }
     else if (line && !file?.binary) problem('malformed_diff', lineNumber);
   }
   finishHunk();
   const rawPaths = [...new Set(files.flatMap(f => [f.oldPath, f.newPath]).filter(p => typeof p === 'string'))].sort();
+  // Check both sides of renames/copies. Tool directories are artifacts too; any other touched path prevents
+  // this diff-wide finding. Claims and test-like artifact names cannot supply code, documentation or tests.
+  if (rawPaths.length && files.every(f => f.oldPath !== null || f.newPath !== null) && rawPaths.every(aiToolArtifactPath))
+    problem('ai_tool_artifact_only', files[0].line, files[0].newPath ?? files[0].oldPath);
   const paths = [...new Set(rawPaths.map(redact))], sensitive_paths = [...new Set(rawPaths.filter(sensitivePath).map(redact))];
   const touches_tests = rawPaths.some(testPath), secret_findings = [...secretRules].sort();
   const truncated_diff = bounded.truncated || meta.truncated_diff === true;
