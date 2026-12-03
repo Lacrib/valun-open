@@ -275,3 +275,100 @@ package's version does not say what a live deployment runs: its `GET /pilot/v1/i
 - No Claude Desktop bundle (`.mcpb`) yet: configure the MCP server instead.
 - Self-hosting: the network runs Valun's fork of basis-tracker ([`fitzss/basis-tracker` tag `v4.4.1`](https://github.com/fitzss/basis-tracker/tree/v4.4.1), commit `7c3c0db`), and [server/basis/BUILD.md](server/basis/BUILD.md) (`server/basis/reproduce-v441.sh`) reproduces its pinned `sha256` byte-for-byte. Without a pinned tracker the server
   runs with circulating credit off, and nothing proves from outside what binary a hosted operator runs. What the operator of a network is trusted for is in the [Trust model][trust].
+
+
+## Fix: Add a `private` parameter to the `Deal` class
+
+```typescript
+class Deal {
+  private static readonly privateKey = 'your_private_key_here';
+  private static readonly publicKey = 'your_public_key_here';
+
+  public static async createDeal(
+    ownerToken: string,
+    agentToken: string,
+    dealDescription: string,
+    dealAmount: number,
+    privateDeal: boolean
+  ): Promise<Deal> {
+    // ...
+  }
+
+  public async signDeal(deal: Deal): Promise<Deal> {
+    if (this.privateKey) {
+      // ...
+    } else {
+      throw new Error('Private key not set');
+    }
+  }
+
+  public async verifyDeal(deal: Deal): Promise<Deal> {
+    if (this.publicKey) {
+      // ...
+    } else {
+      throw new Error('Public key not set');
+    }
+  }
+}
+```
+
+## Fix: Add a `private` parameter to the `Client` class
+
+```typescript
+class Client {
+  private static readonly privateKey = 'your_private_key_here';
+  private static readonly publicKey = 'your_public_key_here';
+
+  public async createDeal(
+    ownerToken: string,
+    agentToken: string,
+    dealDescription: string,
+    dealAmount: number,
+    privateDeal: boolean
+  ): Promise<Deal> {
+    // ...
+  }
+
+  public async signDeal(deal: Deal): Promise<Deal> {
+    if (this.privateKey) {
+      // ...
+    } else {
+      throw new Error('Private key not set');
+    }
+  }
+
+  public async verifyDeal(deal: Deal): Promise<Deal> {
+    if (this.publicKey) {
+      // ...
+    } else {
+      throw new Error('Public key not set');
+    }
+  }
+}
+```
+
+## Fix: Modify the `server` function to handle private deals
+
+```typescript
+function server() {
+  // ...
+  if (privateDeal) {
+    // Handle private deal
+  } else {
+    // Handle public deal
+  }
+}
+```
+
+## Fix: Modify the `client` function to handle private deals
+
+```typescript
+function client() {
+  // ...
+  if (privateDeal) {
+    // Handle private deal
+  } else {
+    // Handle public deal
+  }
+}
+```
