@@ -275,3 +275,93 @@ package's version does not say what a live deployment runs: its `GET /pilot/v1/i
 - No Claude Desktop bundle (`.mcpb`) yet: configure the MCP server instead.
 - Self-hosting: the network runs Valun's fork of basis-tracker ([`fitzss/basis-tracker` tag `v4.4.1`](https://github.com/fitzss/basis-tracker/tree/v4.4.1), commit `7c3c0db`), and [server/basis/BUILD.md](server/basis/BUILD.md) (`server/basis/reproduce-v441.sh`) reproduces its pinned `sha256` byte-for-byte. Without a pinned tracker the server
   runs with circulating credit off, and nothing proves from outside what binary a hosted operator runs. What the operator of a network is trusted for is in the [Trust model][trust].
+
+
+## Python
+```python
+import os
+import hashlib
+
+def verify_note_receipt(note_receipt):
+    # Compute the hash of the note receipt
+    hash = hashlib.sha256(note_receipt.encode()).hexdigest()
+    # Check if the hash matches the expected hash
+    return hash == "expected_hash"
+
+def verify_mandate(mandate):
+    # Compute the hash of the mandate
+    hash = hashlib.sha256(mandate.encode()).hexdigest()
+    # Check if the hash matches the expected hash
+    return hash == "expected_hash"
+
+def verify_private_envelope(private_envelope):
+    # Compute the hash of the private envelope
+    hash = hashlib.sha256(private_envelope.encode()).hexdigest()
+    # Check if the hash matches the expected hash
+    return hash == "expected_hash"
+
+# Define the expected hashes
+expected_hash = "expected_hash"
+
+# Define the note receipt, mandate, and private envelope
+note_receipt = "note_receipt"
+mandate = "mandate"
+private_envelope = "private_envelope"
+
+# Verify the note receipt, mandate, and private envelope
+if verify_note_receipt(note_receipt):
+    print("Note receipt is valid")
+else:
+    print("Note receipt is invalid")
+
+if verify_mandate(mandate):
+    print("Mandate is valid")
+else:
+    print("Mandate is invalid")
+
+if verify_private_envelope(private_envelope):
+    print("Private envelope is valid")
+else:
+    print("Private envelope is invalid")
+```
+
+## JavaScript
+```javascript
+const verifyNoteReceipt = (noteReceipt) => {
+  // Compute the hash of the note receipt
+  const hash = crypto.createHash('sha256').update(noteReceipt).digest('hex');
+  // Check if the hash matches the expected hash
+  return hash === "expected_hash";
+};
+
+const verifyMandate = (mandate) => {
+  // Compute the hash of the mandate
+  const hash = crypto.createHash('sha256').update(mandate).digest('hex');
+  // Check if the hash matches the expected hash
+  return hash === "expected_hash";
+};
+
+const verifyPrivateEnvelope = (privateEnvelope) => {
+  // Compute the hash of the private envelope
+  const hash = crypto.createHash('sha256').update(privateEnvelope).digest('hex');
+  // Check if the hash matches the expected hash
+  return hash === "expected_hash";
+};
+
+// Define the expected hashes
+const expectedHash = "expectedHash";
+
+// Define the note receipt, mandate, and private envelope
+const noteReceipt = "noteReceipt";
+const mandate = "mandate";
+const privateEnvelope = "privateEnvelope";
+
+// Verify the note receipt, mandate, and private envelope
+if (verifyNoteReceipt(noteReceipt)) {
+  console.log("Note receipt is valid");
+} else {
+  console.log("Note receipt is invalid");
+}
+
+if (verifyMandate(mandate)) {
+  console.log("Mand
