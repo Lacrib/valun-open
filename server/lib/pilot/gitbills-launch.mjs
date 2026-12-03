@@ -83,10 +83,11 @@ export async function fetchPublicIssuePreview(issueRef, {fetchImpl = globalThis.
     state: meta.state === 'closed' ? 'closed' : 'open', checked_at: new Date(typeof now === 'function' ? now() : now).toISOString()};
 }
 
-const checkoutUrl = value => {
+const checkoutUrl = (value, orderId) => {
   if (typeof value !== 'string' || !value || value !== value.trim()) return null;
+  const expanded = orderId ? value.replace(/\{ORDER_ID\}|%7BORDER_ID%7D/gi, orderId) : value;
   try {
-    const url = new URL(value);
+    const url = new URL(expanded);
     return url.protocol === 'https:' && !url.username && !url.password ? url.href : null;
   } catch { return null; }
 };
@@ -107,9 +108,10 @@ export function createLaunchRequest(pilot, body) {
     deliverable = safeLaunchText(body.deliverable.trim()).trim();
     if (!deliverable) invalid('deliverable must be 1 to 240 characters');
   }
+  const launchId = `vl_${randomBytes(8).toString('hex')}`;
   const stripeKey = {micro_2: 'GITBILLS_STRIPE_MICRO_URL', starter_20: 'GITBILLS_STRIPE_STARTER_URL', maintainer_50: 'GITBILLS_STRIPE_MAINTAINER_URL'}[body.pack];
-  const stripe = checkoutUrl(process.env[stripeKey]), lightning = checkoutUrl(process.env.GITBILLS_LN_CHECKOUT_URL);
-  const launch = {launch_id: `vl_${randomBytes(8).toString('hex')}`, status: 'requested', bill_id: null, activated_at: null,
+  const stripe = checkoutUrl(process.env[stripeKey], launchId), lightning = checkoutUrl(process.env.GITBILLS_LN_CHECKOUT_URL, launchId);
+  const launch = {launch_id: launchId, status: 'requested', bill_id: null, activated_at: null,
     repo: ref.repo, issue_number: ref.issue_number, repo_issue: ref.repo_issue, issue_url: ref.issue_url,
     pack: body.pack, ...GITBILLS_PACKS[body.pack], sats_per_credit: 500, floor_reserve_sats_per_credit: 100,
     deliverable, handle: body.handle ?? null, created_at: new Date(pilot.now()).toISOString(),

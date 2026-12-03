@@ -55,10 +55,11 @@ export const GITBILLS_PACKS = Object.freeze({
   maintainer_50: Object.freeze({credits: 50, price_sats: 25_000, price_usd_cents: 2500, floor_reserve_sats: 5000}),
 });
 const invalid = message => { throw new PilotError('invalid_field', message, 400); };
-const checkoutUrl = value => {
+const checkoutUrl = (value, orderId) => {
   if (typeof value !== 'string' || !value || value !== value.trim()) return null;
+  const expanded = orderId ? value.replace(/\{ORDER_ID\}|%7BORDER_ID%7D/gi, orderId) : value;
   try {
-    const url = new URL(value);
+    const url = new URL(expanded);
     return url.protocol === 'https:' && !url.username && !url.password ? url.href : null;
   } catch { return null; }
 };
@@ -81,11 +82,12 @@ export function createTopupQuote(pilot, body) {
       repoIssue = `${ref.repo}#${ref.pull_number}`;
     } catch { invalid('repo_issue must be owner/repo#number, with number from 1 to 10000000'); }
   }
+  const quoteId = `vq_${randomBytes(8).toString('hex')}`;
   const stripeKey = {micro_2: 'GITBILLS_STRIPE_MICRO_URL', starter_20: 'GITBILLS_STRIPE_STARTER_URL', maintainer_50: 'GITBILLS_STRIPE_MAINTAINER_URL'}[body.pack];
-  const stripe = checkoutUrl(process.env[stripeKey]);
-  const lightning = checkoutUrl(process.env.GITBILLS_LN_CHECKOUT_URL);
+  const stripe = checkoutUrl(process.env[stripeKey], quoteId);
+  const lightning = checkoutUrl(process.env.GITBILLS_LN_CHECKOUT_URL, quoteId);
   const quote = {
-    quote_id: `vq_${randomBytes(8).toString('hex')}`,
+    quote_id: quoteId,
     status: 'quoted', fulfillment_deal_id: null, fulfilled_at: null,
     pack: body.pack, ...GITBILLS_PACKS[body.pack], sats_per_credit: 500, floor_reserve_sats_per_credit: 100,
     handle: body.handle ?? null, repo_issue: repoIssue,
