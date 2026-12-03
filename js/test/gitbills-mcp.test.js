@@ -11,6 +11,7 @@ import {verifyHarnessResult} from '../src/harness.js';
 const root = fileURLToPath(new URL('../../', import.meta.url));
 const BASE = 'https://gitbills.com';
 const NOW = Date.parse('2026-11-28T12:00:01.000Z');
+const encoder = new TextEncoder();
 function unbox(value) {
   const prefix = String.fromCharCode(96).repeat(3) + 'untrusted_text\n';
   const suffix = '\n' + String.fromCharCode(96).repeat(3);
@@ -33,9 +34,9 @@ async function runCase(c) {
     const index = closed.length, spec = c.responses[index];
     closed.push(false);
     let raw;
-    if (spec.repeat) raw = Buffer.from(spec.repeat[0].repeat(spec.repeat[1]) + (spec.suffix ?? ''), 'utf8');
-    else if (spec.hex) raw = Buffer.from(spec.hex, 'hex');
-    else raw = Buffer.from(Object.hasOwn(spec, 'raw') ? spec.raw : JSON.stringify(spec.json ?? {}), 'utf8');
+    if (spec.repeat) raw = encoder.encode(spec.repeat[0].repeat(spec.repeat[1]) + (spec.suffix ?? ''));
+    else if (spec.hex) raw = Uint8Array.from(spec.hex.match(/.{2}/g) ?? [], byte => parseInt(byte, 16));
+    else raw = encoder.encode(Object.hasOwn(spec, 'raw') ? spec.raw : JSON.stringify(spec.json ?? {}));
     let offset = 0;
     const close = async () => { closed[index] = true; };
     return {
@@ -81,7 +82,7 @@ if (process.argv.includes('--bridge')) {
   test('all tool schemas exactly match Python; metadata is read-only', () => {
     const tools = gitbillsMcpTools();
     assert.deepEqual(tools, fixtures.tools);
-    assert.equal(tools.length, 4);
+    assert.equal(tools.length, 6);
     for (const tool of tools) {
       assert.equal(tool.annotations.readOnlyHint, true);
       assert.equal(tool.annotations.destructiveHint, false);
@@ -101,6 +102,7 @@ if (process.argv.includes('--bridge')) {
       assert.deepEqual(JSON.parse(result.content[0].text), data);
       assert.ok(closed.every(Boolean));
       if (Object.hasOwn(c, 'calls')) assert.equal(requests.length, c.calls);
+      if (Object.hasOwn(c, 'expected_requests')) assert.deepEqual(requests, c.expected_requests);
       for (const [path, expected] of Object.entries(c.checks)) {
         assert.deepEqual(path.split('.').reduce((value, key) => value[key], data), expected, path);
       }
@@ -119,6 +121,36 @@ if (process.argv.includes('--bridge')) {
         assert.ok(unbox(data.badge_markdown).includes('/badge/repo/'));
         unbox(data.repo_meta);
       }
+      if (data.protocol === 'valun-gh-scout/1') {
+        assert.equal(unbox(data.repo), c.args.repo);
+        for (const key of ['scan_url', 'launch_url', 'audit_url_template']) unbox(data.scout_referral[key]);
+        assert.equal(data.recommended_bounties.length, 3);
+      }
+      if (data.protocol === 'gitbills-demo/1') {
+        assert.equal(data.source, 'server_statement');
+        const catalog = unbox(data.catalog);
+        assert.equal(catalog.protocol, 'gitbills-demo/1');
+        if (Object.hasOwn(c.responses[0], 'json')) assert.deepEqual(catalog, c.responses[0].json);
+      }
     });
   }
+  test('scout and combine work without Buffer or profile-backed browser storage', async () => {
+    const descriptors = Object.fromEntries(['Buffer', 'localStorage'].map(key =>
+      [key, Object.getOwnPropertyDescriptor(globalThis, key)]));
+    Object.defineProperty(globalThis, 'Buffer', {configurable: true, value: undefined});
+    Object.defineProperty(globalThis, 'localStorage', {configurable: true,
+      get() { throw new Error('Public discovery must not open a browser profile'); }});
+    try {
+      for (const tool of ['gitbills_scout', 'gitbills_combine']) {
+        const index = fixtures.cases.findIndex(c => c.tool === tool && c.error === null);
+        assert.ok(index >= 0, `${tool} has a successful shared fixture`);
+        assert.deepEqual(await runCase(fixtures.cases[index]), fixtures.outcomes[index]);
+      }
+    } finally {
+      for (const [key, descriptor] of Object.entries(descriptors)) {
+        if (descriptor) Object.defineProperty(globalThis, key, descriptor);
+        else delete globalThis[key];
+      }
+    }
+  });
 }

@@ -3869,7 +3869,8 @@ export function toJunitXml(report: AuditReport, options?: AuditFormatOptions): s
 export function toGithubAnnotations(report: AuditReport, options?: AuditFormatOptions): GithubAnnotationsReport;
 
 // ---------- Public read-only MCP adapter (gitbills_mcp.js) ----------
-export type GitbillsMcpToolName = 'gitbills_hunt' | 'gitbills_audit_pr' | 'gitbills_repo_scan' | 'gitbills_leaderboard';
+export type GitbillsMcpToolName = 'gitbills_hunt' | 'gitbills_audit_pr' | 'gitbills_repo_scan' | 'gitbills_leaderboard'
+  | 'gitbills_scout' | 'gitbills_combine';
 /** JSON Schema fields used by the adapter's tool arguments. */
 export interface GitbillsMcpPropertySchema {
   type?: 'string' | 'number' | 'integer' | 'boolean'; pattern?: string; minLength?: number; maxLength?: number;
@@ -3892,11 +3893,17 @@ export interface GitbillsMcpHuntArguments {repo?: string; min_credits?: number |
 export type GitbillsMcpAuditArguments = {diff: string; pr?: never} | {pr: string; diff?: never};
 export interface GitbillsMcpRepoScanArguments {repo: string}
 export interface GitbillsMcpLeaderboardArguments {limit?: number; include_operator?: boolean}
+/** ref is a public referral handle matching ^[a-z][a-z0-9_-]{2,23}$. */
+export interface GitbillsMcpScoutArguments {repo: string; ref?: string}
+/** handle and ref are public handles matching ^[a-z][a-z0-9_-]{2,23}$. */
+export interface GitbillsMcpCombineArguments {handle?: string; ref?: string}
 export interface GitbillsMcpArguments {
   gitbills_hunt: GitbillsMcpHuntArguments;
   gitbills_audit_pr: GitbillsMcpAuditArguments;
   gitbills_repo_scan: GitbillsMcpRepoScanArguments;
   gitbills_leaderboard: GitbillsMcpLeaderboardArguments;
+  gitbills_scout: GitbillsMcpScoutArguments;
+  gitbills_combine: GitbillsMcpCombineArguments;
 }
 /** A JSON value wrapped in an untrusted_text Markdown fence, not the decoded value. */
 export type GitbillsMcpUntrustedText = string;
@@ -3932,11 +3939,32 @@ export interface GitbillsMcpLeaderboardResult {
   protocol: 'gitbills-leaderboard/1'; contributors: GitbillsMcpContributor[]; total: number;
   source: 'server_statement'; limitations: string[];
 }
+export interface GitbillsMcpScoutSignals {
+  has_python: boolean; has_javascript: boolean; has_rust: boolean; has_go: boolean; dual_runtime: boolean;
+  has_parsers_or_codecs: boolean; has_test_vectors: boolean; has_github_workflows: boolean; has_valun_pr_gate: boolean;
+}
+/** A locally selected filename-based recommendation, not a funded bounty or an offer. */
+export interface GitbillsMcpScoutBounty {
+  id: string; kind: string; recommended_credits: number; title: string; deliverable: string; verify_hint: string;
+}
+export interface GitbillsMcpScoutResult {
+  protocol: 'valun-gh-scout/1'; repo: GitbillsMcpUntrustedText; files_scanned: number;
+  signals: GitbillsMcpScoutSignals; fit_score: number; tier: 'prime' | 'good' | 'starter';
+  recommended_bounties: [GitbillsMcpScoutBounty, GitbillsMcpScoutBounty, GitbillsMcpScoutBounty];
+  scout_referral: {scan_url: GitbillsMcpUntrustedText; launch_url: GitbillsMcpUntrustedText;
+    audit_url_template: GitbillsMcpUntrustedText};
+  limitations: string[];
+}
+export interface GitbillsMcpCombineResult {
+  protocol: 'gitbills-demo/1'; catalog: GitbillsMcpUntrustedText; source: 'server_statement'; limitations: string[];
+}
 export interface GitbillsMcpPayloads {
   gitbills_hunt: GitbillsMcpHuntResult;
   gitbills_audit_pr: GitbillsMcpAuditResult;
   gitbills_repo_scan: GitbillsMcpRepoScanResult;
   gitbills_leaderboard: GitbillsMcpLeaderboardResult;
+  gitbills_scout: GitbillsMcpScoutResult;
+  gitbills_combine: GitbillsMcpCombineResult;
 }
 export type GitbillsMcpPayload = GitbillsMcpPayloads[GitbillsMcpToolName];
 export type GitbillsMcpErrorCode = 'unknown_tool' | 'bad_arguments' | 'network_error' | 'redirect_refused' | 'http_error'
