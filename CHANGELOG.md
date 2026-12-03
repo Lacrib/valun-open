@@ -3,6 +3,16 @@
 Release notes for the two packages in this repository: `valun` (Python, PyPI) and `@fitzdoud/valun` (JavaScript, npm).
 The Hermes plugin keeps its own changelog in [hermes-plugin-valun](https://github.com/fitzss/hermes-plugin-valun).
 
+## 0.8.29 (2026-12-02)
+
+### Added
+- **Zero-profile bounty discovery CLI (`valun hunt`, `valun gh hunt`, `gitbills hunt`; `gh.hunt_open_bounties` / `huntOpenBounties`; `valun-gh-hunt/1`):** discovers open GitBills bounties across repositories in one cold command (`npx --yes @fitzdoud/valun@0.8.29 hunt` or `uvx valun hunt`) with `--repo`, `--min-credits`, `--limit`, and `--json`, verifying every `valun-bill/1` record and live Standing Redemption Counter offline and emitting exact copy-paste claim commands.
+- **Autonomous bounty hunter & maintainer bot reference agents (`examples/gitbills-autopilot`, `examples/gitbills-maintainer-bot`):** adds a stateless zero-dependency bounty hunter controller (`autopilot.py`, ranking live bounties, running `valun-gh-pr-audit/1` pre-flight gates before opening PRs, and polling payouts) and a deterministic maintainer PR triage & award controller (`maintainer_bot.py`, rendering sticky `<!-- gitbills-maintainer-bot -->` scorecards and idempotently executing awards via atomic ledger state).
+- **`valun.protocol` wire-JSON helper (`python/src/valun/protocol.py`):** mirrors `js/src/protocol.js` binary64 and lone-surrogate wire semantics alongside strict portable-integer helpers, plus `valun-app` Waves 42–46 server snapshot sync (`f95ff16`: `/scan`, `/launch`, `/leaderboard`, `/feed.xml`, `/badge/repo/<owner>/<repo>.svg`, `/pilot/v1/gitbills/feed`, `/pilot/v1/gitbills/repo-scan`, and HMAC-verified Stripe/BTCPay checkout webhook module).
+
+### Fixed
+- **Python/JS cross-runtime parity across `550,000+` differential fuzzing cases & external security contributions (`#23`, `#24`, `#25`, `GHSA-2fcp-59mf-vjx5`):** fixes unpaired UTF-16 surrogate pair fusion in `strictJson` / `_strict_json` (`fcc9ed1`), `records` & `presentment` claim-scope and lone-surrogate error-code parity, `private_envelope` plaintext-view and field-size/count checks, `novation` canonical wire rounding/validation parity, `client` offline offer/agreement/settlement/counter-row checks, `gh` integral-float bond and claim-selection parity, `harness` long-integer JSON job selection, and deterministic parity suites from `@CYS666270` (`#23` presentment/mandate/guaranty, `#24` `card_verify`, `#25` 14,900-case differential fuzzer).
+
 ## 0.8.28 (2026-12-02)
 
 ### Added

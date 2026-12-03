@@ -6,7 +6,7 @@ import {REPO_RE, repoOk, billClient} from './bills.mjs';
 export const AUDIT_PROTOCOL = 'gitbills-pr-audit/1';
 export const MAX_DIFF_BYTES = 262144;
 export const MAX_PR_JSON_BYTES = 65536;
-export const AUDIT_MIN_CLIENT = 'valun==0.8.28';
+export const AUDIT_MIN_CLIENT = 'valun==0.8.29';
 const MAX_HUNK_PROBLEMS = 128, MAX_PROBLEM_PATH = 1024;
 
 const REF_NUMBER_MAX = 10_000_000;

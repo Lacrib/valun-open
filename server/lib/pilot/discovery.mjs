@@ -324,7 +324,7 @@ export function renderGitBillsLlmsTxt(openList, activeCounters, {isGitBillsHost 
   const leaderboardPagePath = isGitBillsHost ? '/leaderboard' : '/gitbills/leaderboard';
   const scanPagePath = isGitBillsHost ? '/scan' : '/gitbills/scan';
   const feedPath = isGitBillsHost ? '/feed.xml' : '/gitbills/feed.xml';
-  const pin = billClient(client ?? 'valun==0.8.28', GH_SETUP_MIN_CLIENT);
+  const pin = billClient(client ?? 'valun==0.8.29', GH_SETUP_MIN_CLIENT);
   const bills = (openList?.bills ?? []).slice(0, 25), counters = (activeCounters?.counters ?? []).slice(0, 25);
   const billLines = bills.map(b => `- ${gitBillsLlmsText(b.repo)}#${gitBillsLlmsText(b.issue_number)} (${gitBillsLlmsText(b.credits_display)}): ${gitBillsLlmsText(b.title)} — ${gitBillsLlmsUrl(b.github_url)} (bill: ${baseOrigin}/bill/${encodeURIComponent(b.bill_id)}, redeemable for: ${gitBillsLlmsText(b.redeemable_summary)})`);
   const counterLines = counters.map(r => {
@@ -368,7 +368,7 @@ ${counterLines.join('\n') || '- None active right now.'}
 
 Pre-audit any public PR:
 
-\`npx --yes @fitzdoud/valun@0.8.28 gh audit-pr OWNER/REPO#N\`
+\`npx --yes @fitzdoud/valun@0.8.29 gh audit-pr OWNER/REPO#N\`
 
 Join once with a local \`secp256k1\` key:
 
@@ -376,13 +376,13 @@ Join once with a local \`secp256k1\` key:
 
 Claim and redeem after PR merge (put \`Valun-Claim: YOUR-HANDLE\` in the PR body):
 
-\`npx --yes @fitzdoud/valun@0.8.28 gh accept-payout DEAL_ID --wait\`
+\`npx --yes @fitzdoud/valun@0.8.29 gh accept-payout DEAL_ID --wait\`
 
-\`npx --yes @fitzdoud/valun@0.8.28 present ${leadHandle} --service ${leadSvc} --description "Audit https://github.com/OWNER/REPO/pull/N" --wait\`
+\`npx --yes @fitzdoud/valun@0.8.29 present ${leadHandle} --service ${leadSvc} --description "Audit https://github.com/OWNER/REPO/pull/N" --wait\`
 
-Install the GitHub Action: https://github.com/fitzss/valun-open/releases/tag/v0.8.28 (\`fitzss/valun-open@v0.8.28\`):
+Install the GitHub Action: https://github.com/fitzss/valun-open/releases/tag/v0.8.29 (\`fitzss/valun-open@v0.8.29\`):
 
-\`npx --yes @fitzdoud/valun@0.8.28 gh init --repo OWNER/REPO\`
+\`npx --yes @fitzdoud/valun@0.8.29 gh init --repo OWNER/REPO\`
 `;
 }
 
@@ -455,9 +455,9 @@ ${block(presentCommand(r.handle, svc, client))}
 ${gitBillsPrForm('', auditPath)}
 <p>For a deeper code review, redeem credits at a Standing Counter with either client:</p>
 <p>Node.js</p>
-${block('npx --yes @fitzdoud/valun@0.8.28 present valun-auditor --service blind-diff-audit --description "Audit https://github.com/OWNER/REPO/pull/123" --wait')}
+${block('npx --yes @fitzdoud/valun@0.8.29 present valun-auditor --service blind-diff-audit --description "Audit https://github.com/OWNER/REPO/pull/123" --wait')}
 <p>Python</p>
-${block('uvx --from valun==0.8.28 valun present valun-auditor --service blind-diff-audit --description "Audit https://github.com/OWNER/REPO/pull/123" --wait')}
+${block('uvx --from valun==0.8.29 valun present valun-auditor --service blind-diff-audit --description "Audit https://github.com/OWNER/REPO/pull/123" --wait')}
 </section>
 <section aria-labelledby="gb-open-h">
 <h2 id="gb-open-h">Open GitHub Bounty Bills</h2>
@@ -589,7 +589,7 @@ const LAUNCH_ERRORS = Object.freeze({
 export function renderGitBillsLaunchPage({preview = null, launch = null, error = null,
   canonicalUrl = `${GITBILLS_ORIGIN}/gitbills/launch`, isGitBillsHost = false, client = undefined} = {}) {
   const launchPath = isGitBillsHost ? '/launch' : '/gitbills/launch';
-  const pin = billClient(client ?? 'valun==0.8.28', GH_SETUP_MIN_CLIENT), version = pin.slice('valun=='.length);
+  const pin = billClient(client ?? 'valun==0.8.29', GH_SETUP_MIN_CLIENT), version = pin.slice('valun=='.length);
   let ref = null;
   try { ref = parseIssueRef(preview?.repo_issue ?? launch?.repo_issue); } catch { /* Only validated references enter commands. */ }
   const repo = ref?.repo ?? 'OWNER/REPO', issue = ref?.issue_number ?? 'N';
@@ -664,7 +664,7 @@ export function renderGitBillsScanPage({scan = null, error = null,
   const scanPath = isGitBillsHost ? '/scan' : '/gitbills/scan';
   const launchPath = isGitBillsHost ? '/launch' : '/gitbills/launch';
   const origin = isGitBillsHost ? GITBILLS_ORIGIN : PUBLIC_ORIGIN;
-  const pin = billClient(client ?? 'valun==0.8.28', GH_SETUP_MIN_CLIENT), version = pin.slice('valun=='.length);
+  const pin = billClient(client ?? 'valun==0.8.29', GH_SETUP_MIN_CLIENT), version = pin.slice('valun=='.length);
   // Only a validated repository can enter an input, URL, or copyable shell command. Error pages reflect no input.
   let repo = null;
   if (!error && scan) {
@@ -792,8 +792,8 @@ ${receiptFact('Checkout mode', quote.checkout_mode)}
 ${fulfilled ? receiptFact('Fulfillment deal', quote.fulfillment_deal_id) + receiptFact('Fulfilled at', quote.fulfilled_at) : ''}
 </dl>
 ${fulfilled ? `<p>Accept and collect your credits:</p>
-${gitBillsCommand(`npx --yes @fitzdoud/valun@0.8.28 gh accept-payout ${quote.fulfillment_deal_id} --wait`)}
-${gitBillsCommand(`uvx --from valun==0.8.28 valun gh accept-payout ${quote.fulfillment_deal_id} --wait`)}` : ''}
+${gitBillsCommand(`npx --yes @fitzdoud/valun@0.8.29 gh accept-payout ${quote.fulfillment_deal_id} --wait`)}
+${gitBillsCommand(`uvx --from valun==0.8.29 valun gh accept-payout ${quote.fulfillment_deal_id} --wait`)}` : ''}
 ${checkoutUrl ? `<p><a href="${esc(checkoutUrl)}" rel="noopener noreferrer">Continue to checkout</a></p>` : ''}
 <p class="provenance"><a href="${esc(`/pilot/v1/gitbills/topup-quote/${encodeURIComponent(String(quote.quote_id ?? ''))}`)}">Order quote as JSON</a></p>
 ${quote.disclosure ? `<p class="honesty">${esc(String(quote.disclosure))}</p>` : ''}
