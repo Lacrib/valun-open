@@ -1,0 +1,428 @@
+{
+  "about": "Minimized item-claim semantic disagreements found during the Wave 46 audit. js/src/gh.js is explicitly excluded from the authorized edit scope. These cases record both current answers for an optional failing audit; they do not assert that either behavior is desired. Preserve the Python rejection of edited issue claims and malformed PR markers rather than weakening it to obtain parity. The no-claim author echo and ambiguous-author ordering are representation differences; numeric-user-id grouping is an identity-policy difference.",
+  "cases": [],
+  "scope_blocked_cases": [
+    {
+      "name": "default PR missing claim",
+      "kind": "item_claim",
+      "args": {
+        "item": {
+          "pull_request": {},
+          "user": {
+            "login": "Alice"
+          }
+        },
+        "comments": []
+      },
+      "python_expect": {
+        "claim": {
+          "ok": false,
+          "claim": null,
+          "github_author": null,
+          "github_user_id": null,
+          "edited": false,
+          "source_url": null,
+          "code": "not_found"
+        },
+        "ambiguous_authors": []
+      },
+      "javascript_expect": {
+        "claim": {
+          "ok": false,
+          "claim": null,
+          "github_author": "Alice",
+          "github_user_id": null,
+          "edited": false,
+          "source_url": null,
+          "code": "not_found"
+        },
+        "ambiguous_authors": []
+      }
+    },
+    {
+      "name": "named author missing claim",
+      "kind": "item_claim",
+      "args": {
+        "item": {},
+        "comments": [],
+        "github_author": "Alice"
+      },
+      "python_expect": {
+        "claim": {
+          "ok": false,
+          "claim": null,
+          "github_author": null,
+          "github_user_id": null,
+          "edited": false,
+          "source_url": null,
+          "code": "not_found"
+        },
+        "ambiguous_authors": []
+      },
+      "javascript_expect": {
+        "claim": {
+          "ok": false,
+          "claim": null,
+          "github_author": "Alice",
+          "github_user_id": null,
+          "edited": false,
+          "source_url": null,
+          "code": "not_found"
+        },
+        "ambiguous_authors": []
+      }
+    },
+    {
+      "name": "one edited issue claim",
+      "kind": "item_claim",
+      "args": {
+        "item": {},
+        "comments": [
+          {
+            "user": {
+              "login": "Alice"
+            },
+            "body": "Valun-Claim: alice",
+            "created_at": "2026-12-01T00:00:00Z",
+            "updated_at": "2026-12-01T01:00:00Z"
+          }
+        ]
+      },
+      "python_expect": {
+        "claim": {
+          "ok": false,
+          "claim": "alice",
+          "github_author": "Alice",
+          "github_user_id": null,
+          "edited": true,
+          "source_url": null,
+          "code": "edited"
+        },
+        "ambiguous_authors": []
+      },
+      "javascript_expect": {
+        "claim": {
+          "ok": false,
+          "claim": null,
+          "github_author": null,
+          "github_user_id": null,
+          "edited": false,
+          "source_url": null,
+          "code": "not_found"
+        },
+        "ambiguous_authors": []
+      }
+    },
+    {
+      "name": "new edited issue claim after old unedited",
+      "kind": "item_claim",
+      "args": {
+        "item": {},
+        "comments": [
+          {
+            "user": {
+              "login": "Alice"
+            },
+            "body": "Valun-Claim: older"
+          },
+          {
+            "user": {
+              "login": "Alice"
+            },
+            "body": "Valun-Claim: alice",
+            "created_at": "2026-12-01T00:00:00Z",
+            "updated_at": "2026-12-01T01:00:00Z"
+          }
+        ]
+      },
+      "python_expect": {
+        "claim": {
+          "ok": false,
+          "claim": "alice",
+          "github_author": "Alice",
+          "github_user_id": null,
+          "edited": true,
+          "source_url": null,
+          "code": "edited"
+        },
+        "ambiguous_authors": []
+      },
+      "javascript_expect": {
+        "claim": {
+          "ok": true,
+          "claim": "older",
+          "github_author": "Alice",
+          "github_user_id": null,
+          "edited": false,
+          "source_url": null,
+          "code": null
+        },
+        "ambiguous_authors": []
+      }
+    },
+    {
+      "name": "two issue authors ambiguity order",
+      "kind": "item_claim",
+      "args": {
+        "item": {},
+        "comments": [
+          {
+            "user": {
+              "login": "Alice"
+            },
+            "body": "Valun-Claim: alice"
+          },
+          {
+            "user": {
+              "login": "Zoe"
+            },
+            "body": "Valun-Claim: alice"
+          }
+        ]
+      },
+      "python_expect": {
+        "claim": {
+          "ok": false,
+          "claim": null,
+          "github_author": null,
+          "github_user_id": null,
+          "edited": false,
+          "source_url": null,
+          "code": "ambiguous_issue_claims"
+        },
+        "ambiguous_authors": [
+          "Alice",
+          "Zoe"
+        ]
+      },
+      "javascript_expect": {
+        "claim": {
+          "ok": false,
+          "claim": null,
+          "github_author": null,
+          "github_user_id": null,
+          "edited": false,
+          "source_url": null,
+          "code": "ambiguous_issue_claims"
+        },
+        "ambiguous_authors": [
+          "Zoe",
+          "Alice"
+        ]
+      }
+    },
+    {
+      "name": "same numeric user id renamed",
+      "kind": "item_claim",
+      "args": {
+        "item": {},
+        "comments": [
+          {
+            "user": {
+              "login": "Alice",
+              "id": 1
+            },
+            "body": "Valun-Claim: alice"
+          },
+          {
+            "user": {
+              "login": "Zoe",
+              "id": 1
+            },
+            "body": "Valun-Claim: alice"
+          }
+        ]
+      },
+      "python_expect": {
+        "claim": {
+          "ok": false,
+          "claim": null,
+          "github_author": null,
+          "github_user_id": null,
+          "edited": false,
+          "source_url": null,
+          "code": "ambiguous_issue_claims"
+        },
+        "ambiguous_authors": [
+          "Alice",
+          "Zoe"
+        ]
+      },
+      "javascript_expect": {
+        "claim": {
+          "ok": true,
+          "claim": "alice",
+          "github_author": "Zoe",
+          "github_user_id": 1,
+          "edited": false,
+          "source_url": null,
+          "code": null
+        },
+        "ambiguous_authors": []
+      }
+    },
+    {
+      "name": "null PR marker with other commenter",
+      "kind": "item_claim",
+      "args": {
+        "item": {
+          "pull_request": null,
+          "user": {
+            "login": "Alice"
+          }
+        },
+        "comments": [
+          {
+            "user": {
+              "login": "Zoe"
+            },
+            "body": "Valun-Claim: alice"
+          }
+        ]
+      },
+      "python_expect": {
+        "claim": {
+          "ok": false,
+          "claim": null,
+          "github_author": null,
+          "github_user_id": null,
+          "edited": false,
+          "source_url": null,
+          "code": "not_found"
+        },
+        "ambiguous_authors": []
+      },
+      "javascript_expect": {
+        "claim": {
+          "ok": true,
+          "claim": "alice",
+          "github_author": "Zoe",
+          "github_user_id": null,
+          "edited": false,
+          "source_url": null,
+          "code": null
+        },
+        "ambiguous_authors": []
+      }
+    },
+    {
+      "name": "PR marker author absent other commenter",
+      "kind": "item_claim",
+      "args": {
+        "item": {
+          "pull_request": {}
+        },
+        "comments": [
+          {
+            "user": {
+              "login": "Zoe"
+            },
+            "body": "Valun-Claim: alice"
+          }
+        ]
+      },
+      "python_expect": {
+        "claim": {
+          "ok": false,
+          "claim": null,
+          "github_author": null,
+          "github_user_id": null,
+          "edited": false,
+          "source_url": null,
+          "code": "not_found"
+        },
+        "ambiguous_authors": []
+      },
+      "javascript_expect": {
+        "claim": {
+          "ok": true,
+          "claim": "alice",
+          "github_author": "Zoe",
+          "github_user_id": null,
+          "edited": false,
+          "source_url": null,
+          "code": null
+        },
+        "ambiguous_authors": []
+      }
+    },
+    {
+      "name": "malformed issue claim",
+      "kind": "item_claim",
+      "args": {
+        "item": {},
+        "comments": [
+          {
+            "user": {
+              "login": "Alice"
+            },
+            "body": "Valun-Claim: !"
+          }
+        ]
+      },
+      "python_expect": {
+        "claim": {
+          "ok": false,
+          "claim": null,
+          "github_author": null,
+          "github_user_id": null,
+          "edited": false,
+          "source_url": null,
+          "code": "malformed"
+        },
+        "ambiguous_authors": []
+      },
+      "javascript_expect": {
+        "claim": {
+          "ok": false,
+          "claim": null,
+          "github_author": null,
+          "github_user_id": null,
+          "edited": false,
+          "source_url": null,
+          "code": "not_found"
+        },
+        "ambiguous_authors": []
+      }
+    },
+    {
+      "name": "ambiguous issue claim",
+      "kind": "item_claim",
+      "args": {
+        "item": {},
+        "comments": [
+          {
+            "user": {
+              "login": "Alice"
+            },
+            "body": "Valun-Claim: alice\nValun-Claim: other"
+          }
+        ]
+      },
+      "python_expect": {
+        "claim": {
+          "ok": false,
+          "claim": null,
+          "github_author": null,
+          "github_user_id": null,
+          "edited": false,
+          "source_url": null,
+          "code": "ambiguous"
+        },
+        "ambiguous_authors": []
+      },
+      "javascript_expect": {
+        "claim": {
+          "ok": false,
+          "claim": null,
+          "github_author": null,
+          "github_user_id": null,
+          "edited": false,
+          "source_url": null,
+          "code": "not_found"
+        },
+        "ambiguous_authors": []
+      }
+    }
+  ]
+}

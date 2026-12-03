@@ -1,0 +1,53 @@
+{
+ "about": "Private envelope size helpers validate counts before arithmetic; JavaScript coercion and unsafe intermediate rounding formerly disagreed with Python.",
+ "cases": [],
+ "adversarial_cases": [
+  {
+   "name": "max character count does not coerce a numeric string",
+   "kind": "private_max",
+   "args": {"max_chars": "2000", "network": "valun-testnet-1", "field_kind": "description"},
+   "error_messages": true,
+   "expect": {"error": "bad_arguments", "message": "max_chars must be a safe integer"}
+  },
+  {
+   "name": "null is not an envelope byte count",
+   "kind": "private_envelope_chars",
+   "args": {"plaintext_bytes": null, "network": "valun-testnet-1", "field_kind": "description"},
+   "error_messages": true,
+   "expect": {"error": "bad_arguments", "message": "plaintext_bytes must be a nonnegative safe integer"}
+  },
+  {
+   "name": "boolean is not a character count",
+   "kind": "private_max",
+   "args": {"max_chars": true, "network": "valun-testnet-1", "field_kind": "description"},
+   "error_messages": true,
+   "expect": {"error": "bad_arguments", "message": "max_chars must be a safe integer"}
+  },
+  {
+   "name": "fractional byte counts cannot be encrypted",
+   "kind": "private_envelope_chars",
+   "args": {"plaintext_bytes": 1.5, "network": "valun-testnet-1", "field_kind": "description"},
+   "error_messages": true,
+   "expect": {"error": "bad_arguments", "message": "plaintext_bytes must be a nonnegative safe integer"}
+  },
+  {
+   "name": "unsafe envelope length is refused before numeric rounding",
+   "kind": "private_envelope_chars",
+   "args": {"plaintext_bytes": 9007199254740991, "network": "valun-testnet-1", "field_kind": "description"},
+   "error_messages": true,
+   "expect": {"error": "bad_arguments", "message": "the envelope length exceeds the safe integer range"}
+  },
+  {
+   "name": "integral JSON float remains an integer by value",
+   "kind": "private_max",
+   "args": {"max_chars": 2000.0, "network": "valun-testnet-1", "field_kind": "description"},
+   "expect": 1281
+  },
+  {
+   "name": "negative field budget still means an empty envelope cannot fit",
+   "kind": "private_max",
+   "args": {"max_chars": -1, "network": "valun-testnet-1", "field_kind": "description"},
+   "expect": -1
+  }
+ ]
+}
