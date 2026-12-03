@@ -162,6 +162,8 @@ export {
   inspectClaimStatus, claimStatusStage, claimOfItem, issueCommentClaim, authorClaimStatus, githubApiBase,
 } from './gh.js';
 export {titleNamesIssue} from './client.js';
+// Read-only public bounty discovery, with offline signature verification.
+export {HUNT_PROTOCOL, huntOpenBounties} from './gh.js';
 
 // Wave 35 (valun 0.8.23): the harness verifier (port of the Python harness.py's checks; nothing here runs a job): the
 // patch-audit job type and its valun-harness-result/1, re-derived offline, and the valun-deliverable/1 form check.
@@ -170,3 +172,9 @@ export {
   HARNESS_JOB_PROTOCOL, HARNESS_RESULT_PROTOCOL, DELIVERABLE_PROTOCOL, HarnessValidationError, parseJobSpec,
   auditUnifiedPatch, checkPatchApplies, runPatchAudit, verifyHarnessResult, verifyDeliverable,
 } from './harness.js';
+
+// Browser-safe audit reports and zero-profile, read-only GitBills MCP tools.
+export * as auditFormats from './audit_formats.js';
+export {toSarif, toJunitXml, toGithubAnnotations} from './audit_formats.js';
+export * as gitbillsMcp from './gitbills_mcp.js';
+export {gitbillsMcpTools, dispatchGitbillsMcpTool} from './gitbills_mcp.js';

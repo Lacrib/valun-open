@@ -1,5 +1,6 @@
 /** Deterministic, side-effect-free audit exporters shared with the Python SDK. */
-import { createHash } from 'node:crypto';
+import { sha256 } from './sha256.js';
+import { bytesToHex, utf8 } from './bytes.js';
 
 const TITLE = 'Valun patch audit';
 const SCHEMA = 'https://docs.oasis-open.org/sarif/sarif/v2.1.0/os/schemas/sarif-schema-2.1.0.json';
@@ -114,8 +115,7 @@ function normalize(report, workspaceRoot) {
     remediation = text(remediation) || HELP[helpKind];
     properties = { ...properties };
     if (original !== normalizedPath) properties.originalPath = original;
-    const fingerprint = createHash('sha256')
-      .update(JSON.stringify([rule, normalizedPath, start, end, message]), 'utf8').digest('hex');
+    const fingerprint = bytesToHex(sha256(utf8(JSON.stringify([rule, normalizedPath, start, end, message]))));
     findings.push({
       rule, level, message, path: normalizedPath, start, end, remediation, fingerprint, properties,
     });
