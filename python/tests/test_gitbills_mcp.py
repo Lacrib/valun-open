@@ -171,6 +171,25 @@ def fixtures():
     add('split UTF8 metadata', 'gitbills_leaderboard', responses=[dict(board(handle='\U0001f600\u20ac')[0], chunk=1)])
     for base in ('http://example.com', 'https://u:p@example.com', 'https://example.com/path', 'https://example.com?x=y', 'https://example.com:99999'):
         add('invalid origin ' + base, base=base, error='bad_arguments')
+    tree_ok = {'truncated': False, 'tree': [
+        {'path': 'python/parser.py', 'type': 'blob', 'mode': '100644'},
+        {'path': 'js/codec.js', 'type': 'blob', 'mode': '100644'},
+        {'path': 'spec/vectors/a.json', 'type': 'blob', 'mode': '100644'},
+        {'path': '.github/workflows/ci.yml', 'type': 'blob', 'mode': '100644'},
+    ]}
+    add('scout prime target', 'gitbills_scout', {'repo': 'acme/demo', 'ref': 'scout-one'}, [{'json': tree_ok}],
+        checks={'protocol': 'valun-gh-scout/1', 'fit_score': 100, 'tier': 'prime'})
+    add('scout truncated rejected', 'gitbills_scout', {'repo': 'acme/demo'}, [{'json': {'truncated': True, 'tree': []}}], error='bad_response')
+    add('scout bad ref', 'gitbills_scout', {'repo': 'acme/demo', 'ref': 'BadRef'}, error='bad_arguments')
+    combine_doc = {
+        'protocol': 'gitbills-demo/1',
+        'exhibits': [{'id': 'exhibit_slop_pr28', 'verdict': 'flagged'}],
+        'passport_preview': {'shown_handle': 'veriton-dev'},
+        'three_doors': {'agents_and_builders': {}, 'oss_maintainers': {}, 'commercial_teams': {}},
+    }
+    add('combine demo catalog', 'gitbills_combine', {'handle': 'veriton-dev', 'ref': 'cys666270'}, [{'json': combine_doc}],
+        checks={'protocol': 'gitbills-demo/1', 'source': 'server_statement'})
+    add('combine malformed protocol', 'gitbills_combine', {}, [{'json': {'protocol': 'wrong'}}], error='bad_response')
     # Existing reference vectors cover parser edge cases without inventing expectations.
     audit = json.loads((ROOT / 'spec/vectors/wave35-patch-audit.json').read_text(encoding='utf-8'))
     for v in audit['audit']:
@@ -228,7 +247,7 @@ CASES = fixtures()
 class GitBillsTests(unittest.TestCase):
     def test_schema_annotations_and_fresh_copies(self):
         first = m.gitbills_mcp_tools()
-        self.assertEqual(len(first), 4)
+        self.assertEqual(len(first), 6)
         for spec in first:
             self.assertTrue(spec['annotations']['readOnlyHint'])
             self.assertFalse(spec['annotations']['destructiveHint'])

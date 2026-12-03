@@ -396,19 +396,52 @@ if (process.argv.includes('--wave49-worker')) {
     }
   });
 
-  test('Wave 49 known parity gap: invalid numeric IPv4 base rejects an offline MCP diff', async () => {
-    // Python currently accepts this base URL and returns a clean local audit.
-    // JavaScript's URL parser rejects it before auditing. Pin the observed gap
-    // until both implementations use the same base-URL validation policy.
+  test('Wave 49: numeric IPv4 bases have complete Python/JavaScript MCP parity', async () => {
+    const {spawnSync} = await import('node:child_process');
+    const {fileURLToPath} = await import('node:url');
+    const invalid = ['999.999.999.999', '256.0.0.1', '1.2.3.256', '1.2.3.4.5',
+      '1..2', '.1', 'example.1', 'example.0x1', '08', '09.0.0.1', '1.2.3.08',
+      '4294967296', '1.16777216', '1.2.65536', '0x100000000', '040000000000',
+      '0x100.0.0.1', '1.0x1000000', '1.2.0x10000', '1.2.3.0x100',
+      '999.999.999.999.', '1.2.3.256:443'];
+    const valid = ['0', '0x', '0X', '0.0.0.0', '127.1', '127.0.1', '127.0.0.1',
+      '4294967295', '255.16777215', '255.255.65535', '255.255.255.255',
+      '0xffffffff', '037777777777', '0x7f.01', '0177.0.0.01', '0X7F.0X0.0X0.0X1',
+      '127.1.', '127.1:443/', '0x0.0x0.0x0.0x', 'example.test', 'example.0xg',
+      `0${'0'.repeat(5000)}1`];
+    const bases = [...invalid, ...valid].map(host => `https://${host}`);
+    const args = {diff: '--- a/src/main.py\n+++ b/src/main.py\n@@ -1 +1 @@\n-old\n+new\n'};
+    const python = spawnSync(process.env.PYTHON ?? 'python', ['-B', '-c', [
+      'import json, sys',
+      "sys.path.insert(0, 'python/src')",
+      'from valun.gitbills_mcp import dispatch_gitbills_mcp_tool',
+      'payload = json.load(sys.stdin)',
+      'requests = []',
+      'def no_network(*args, **kwargs):',
+      '    requests.append(args)',
+      "    raise AssertionError('an offline diff must not access the network')",
+      "outputs = [dispatch_gitbills_mcp_tool('gitbills_audit_pr', payload['args'], base_url=base, now_ms=0, opener=no_network) for base in payload['bases']]",
+      "assert not requests, 'an offline diff must not access the network'",
+      'print(json.dumps(outputs))',
+    ].join('\n')], {
+      cwd: fileURLToPath(new URL('../../', import.meta.url)), encoding: 'utf8',
+      env: {...process.env, PYTHONDONTWRITEBYTECODE: '1'},
+      input: JSON.stringify({bases, args}), timeout: 30000, maxBuffer: 4 * 1024 * 1024,
+    });
+    assert.equal(python.status, 0, python.stderr || String(python.error));
+    const expected = JSON.parse(python.stdout);
+    assert.equal(expected.length, bases.length);
     let requests = 0;
-    const output = await dispatchGitbillsMcpTool('gitbills_audit_pr', {
-      diff: '--- a/src/main.py\n+++ b/src/main.py\n@@ -1 +1 @@\n-old\n+new\n',
-    }, {baseUrl: 'https://999.999.999.999', nowMs: 0, fetchImpl: async () => {
-      requests++;
-      assert.fail('an offline diff must not access the network');
-    }});
-    assert.equal(output.isError, true);
-    assert.equal(output.structuredContent.error, 'bad_arguments');
+    for (const [index, baseUrl] of bases.entries()) {
+      const output = await dispatchGitbillsMcpTool('gitbills_audit_pr', args,
+        {baseUrl, nowMs: 0, fetchImpl: async () => {
+          requests++;
+          assert.fail('an offline diff must not access the network');
+        }});
+      assert.deepEqual(output, expected[index], baseUrl);
+      assert.equal(output.isError, index < invalid.length, baseUrl);
+      if (index < invalid.length) assert.equal(output.structuredContent.error, 'bad_arguments', baseUrl);
+    }
     assert.equal(requests, 0);
   });
 }

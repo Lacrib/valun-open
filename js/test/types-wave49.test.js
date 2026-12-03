@@ -161,7 +161,7 @@ test('MCP schemas and offline audits work without Buffer and enforce UTF-8 diff 
     exact: await api.gitbillsMcp.dispatchGitbillsMcpTool('gitbills_audit_pr', {diff: exact}, {fetchImpl, nowMs: NOW}),
     oversized: await api.dispatchGitbillsMcpTool('gitbills_audit_pr', {diff: oversized}, {fetchImpl, nowMs: NOW}),
   }));
-  assert.equal(output.tools.length, 4);
+  assert.equal(output.tools.length, 6);
   assert.ok(output.tools.every(tool => tool.annotations.readOnlyHint && !tool.annotations.destructiveHint));
   assert.equal(output.exact.isError, false);
   assert.equal(output.exact.structuredContent.offline, true);
